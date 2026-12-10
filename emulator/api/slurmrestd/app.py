@@ -9,6 +9,7 @@ with ``Connection: Close``; everything else returns the JSON envelope.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import uvicorn
@@ -101,6 +102,23 @@ def create_app() -> FastAPI:
     )
     app.include_router(slurmdb.router)
     app.include_router(slurmctld.router)
+
+    # One request at a time, from loading the state to saving it. Every
+    # request loads the whole JSON state and a write saves all of it back
+    # (state.py), so two requests in flight would start from the same
+    # snapshot and the later save would drop the earlier one's changes.
+    # Reads are included: listing or fetching jobs advances them and saves.
+    # slurmdbd applies concurrent requests one by one; a site agent serving
+    # several offerings sends them concurrently, one worker per offering.
+    # The lock is made on the first request, inside the server's event loop
+    # (an asyncio.Lock made at import binds to another loop on Python 3.9).
+    @app.middleware("http")
+    async def one_request_at_a_time(request: Request, call_next):
+        lock = getattr(app.state, "request_lock", None)
+        if lock is None:
+            lock = app.state.request_lock = asyncio.Lock()
+        async with lock:
+            return await call_next(request)
 
     @app.middleware("http")
     async def refuse_unparsable_query(request: Request, call_next):
