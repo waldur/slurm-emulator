@@ -10,6 +10,7 @@ with ``Connection: Close``; everything else returns the JSON envelope.
 from __future__ import annotations
 
 import asyncio
+import weakref
 from typing import Any
 
 import uvicorn
@@ -110,13 +111,17 @@ def create_app() -> FastAPI:
     # Reads are included: listing or fetching jobs advances them and saves.
     # slurmdbd applies concurrent requests one by one; a site agent serving
     # several offerings sends them concurrently, one worker per offering.
-    # The lock is made on the first request, inside the server's event loop
-    # (an asyncio.Lock made at import binds to another loop on Python 3.9).
+    # One lock per event loop, made inside it: on Python 3.9 an asyncio.Lock
+    # binds to the loop current when it is made, and a server runs one loop,
+    # but an app can be served from several (test clients each start one).
+    request_locks: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
     @app.middleware("http")
     async def one_request_at_a_time(request: Request, call_next):
-        lock = getattr(app.state, "request_lock", None)
+        loop = asyncio.get_running_loop()
+        lock = request_locks.get(loop)
         if lock is None:
-            lock = app.state.request_lock = asyncio.Lock()
+            lock = request_locks[loop] = asyncio.Lock()
         async with lock:
             return await call_next(request)
 
