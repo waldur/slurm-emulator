@@ -2,8 +2,32 @@ apiVersion: v1
 entries:
   slurm-emulator:
   - apiVersion: v2
+    appVersion: 0.9.13
+    created: "2026-12-10T22:20:00.001049487Z"
+    description: 'SLURM command emulator with time travel — Waldur control API, slurmrestd
+      (v0.0.45) emulation and an optional SSH filesystem plane, for demos and integration
+      testing without a real SLURM cluster. '
+    digest: 2f14bdbef5e0c85c31cf1997cc4f691babefa63826fe5acdf1e22b7064a12e87
+    home: https://code.opennodecloud.com/waldur/slurm-emulator
+    keywords:
+    - slurm
+    - emulator
+    - hpc
+    - testing
+    - waldur
+    maintainers:
+    - name: Waldur Team
+      url: https://waldur.com/
+    name: slurm-emulator
+    sources:
+    - https://code.opennodecloud.com/waldur/slurm-emulator
+    type: application
+    urls:
+    - https://waldur.github.io/slurm-emulator/charts/slurm-emulator-0.9.13.tgz
+    version: 0.9.13
+  - apiVersion: v2
     appVersion: 0.9.12
-    created: "2026-12-10T20:19:13.163347715Z"
+    created: "2026-12-10T22:20:00.0006289Z"
     description: 'SLURM command emulator with time travel — Waldur control API, slurmrestd
       (v0.0.45) emulation and an optional SSH filesystem plane, for demos and integration
       testing without a real SLURM cluster. '
@@ -27,7 +51,7 @@ entries:
     version: 0.9.12
   - apiVersion: v2
     appVersion: 0.9.11
-    created: "2026-12-10T20:19:13.162940448Z"
+    created: "2026-12-10T22:19:59.998781228Z"
     description: 'SLURM command emulator with time travel — Waldur control API, slurmrestd
       (v0.0.45) emulation and an optional SSH filesystem plane, for demos and integration
       testing without a real SLURM cluster. '
@@ -51,7 +75,7 @@ entries:
     version: 0.9.11
   - apiVersion: v2
     appVersion: 0.9.10
-    created: "2026-12-10T20:19:13.16247551Z"
+    created: "2026-12-10T22:19:59.99828892Z"
     description: 'SLURM command emulator with time travel — Waldur control API, slurmrestd
       (v0.0.45) emulation and an optional SSH filesystem plane, for demos and integration
       testing without a real SLURM cluster. '
@@ -75,7 +99,7 @@ entries:
     version: 0.9.10
   - apiVersion: v2
     appVersion: 0.9.9
-    created: "2026-12-10T20:19:13.166266245Z"
+    created: "2026-12-10T22:20:00.004005247Z"
     description: 'SLURM command emulator with time travel — Waldur control API, slurmrestd
       (v0.0.45) emulation and an optional SSH filesystem plane, for demos and integration
       testing without a real SLURM cluster. '
@@ -99,7 +123,7 @@ entries:
     version: 0.9.9
   - apiVersion: v2
     appVersion: 0.9.8
-    created: "2026-12-10T20:19:13.165896999Z"
+    created: "2026-12-10T22:20:00.003630211Z"
     description: 'SLURM command emulator with time travel — Waldur control API, slurmrestd
       (v0.0.45) emulation and an optional SSH filesystem plane, for demos and integration
       testing without a real SLURM cluster. '
@@ -123,7 +147,7 @@ entries:
     version: 0.9.8
   - apiVersion: v2
     appVersion: 0.9.7
-    created: "2026-12-10T20:19:13.165518542Z"
+    created: "2026-12-10T22:20:00.003246714Z"
     description: 'SLURM command emulator with time travel — Waldur control API, slurmrestd
       (v0.0.45) emulation and an optional SSH filesystem plane, for demos and integration
       testing without a real SLURM cluster. '
@@ -147,7 +171,7 @@ entries:
     version: 0.9.7
   - apiVersion: v2
     appVersion: 0.9.6
-    created: "2026-12-10T20:19:13.165143706Z"
+    created: "2026-12-10T22:20:00.002863408Z"
     description: 'SLURM command emulator with time travel — Waldur control API, slurmrestd
       (v0.0.45) emulation and an optional SSH filesystem plane, for demos and integration
       testing without a real SLURM cluster. '
@@ -171,7 +195,7 @@ entries:
     version: 0.9.6
   - apiVersion: v2
     appVersion: 0.9.5
-    created: "2026-12-10T20:19:13.1647711Z"
+    created: "2026-12-10T22:20:00.002487641Z"
     description: 'SLURM command emulator with time travel — Waldur control API, slurmrestd
       (v0.0.45) emulation and an optional SSH filesystem plane, for demos and integration
       testing without a real SLURM cluster. '
@@ -195,7 +219,7 @@ entries:
     version: 0.9.5
   - apiVersion: v2
     appVersion: 0.9.4
-    created: "2026-12-10T20:19:13.164418013Z"
+    created: "2026-12-10T22:20:00.002127175Z"
     description: 'SLURM command emulator with time travel — Waldur control API, slurmrestd
       (v0.0.45) emulation and an optional SSH filesystem plane, for demos and integration
       testing without a real SLURM cluster. '
@@ -219,7 +243,7 @@ entries:
     version: 0.9.4
   - apiVersion: v2
     appVersion: 0.9.3
-    created: "2026-12-10T20:19:13.164063817Z"
+    created: "2026-12-10T22:20:00.001770739Z"
     description: 'SLURM command emulator with time travel — Waldur control API, slurmrestd
       (v0.0.46) emulation and an optional SSH filesystem plane, for demos and integration
       testing without a real SLURM cluster. '
@@ -243,7 +267,7 @@ entries:
     version: 0.9.3
   - apiVersion: v2
     appVersion: 0.9.2
-    created: "2026-12-10T20:19:13.163725392Z"
+    created: "2026-12-10T22:20:00.001422633Z"
     description: 'SLURM command emulator with time travel — Waldur control API, slurmrestd
       (v0.0.46) emulation and an optional SSH filesystem plane, for demos and integration
       testing without a real SLURM cluster. '
@@ -265,4 +289,4 @@ entries:
     urls:
     - https://waldur.github.io/slurm-emulator/charts/slurm-emulator-0.9.2.tgz
     version: 0.9.2
-generated: "2026-12-10T20:19:13.161613485Z"
+generated: "2026-12-10T22:19:59.997572787Z"
