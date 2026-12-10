@@ -2,11 +2,15 @@
 
 Mirrors the CLI commands' persistence model (dispatcher.py): every
 request reloads the JSON state files, mutating handlers call
-``commit()`` at the end. Concurrency is whole-file last-writer-wins —
-``save_state``/``load_state`` hold an flock so writes are never torn,
-but a REST write racing a CLI write can lose the other side's changes.
-That matches the existing CLI-vs-control-API behavior and is fine for
-a single-tester emulator.
+``commit()`` at the end.
+
+Concurrency: within the slurmrestd process, requests run one at a time
+from load to commit (the ``one_request_at_a_time`` middleware in app.py),
+so concurrent REST requests -- a site agent's per-offering workers, say --
+never lose each other's changes. Across processes it is whole-file
+last-writer-wins: ``save_state``/``load_state`` hold an flock so writes
+are never torn, but a REST write racing a CLI or control-API write can
+lose the other side's changes.
 """
 
 from __future__ import annotations
