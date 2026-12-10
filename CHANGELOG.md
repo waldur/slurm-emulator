@@ -4,6 +4,11 @@ All notable changes to slurm-emulator will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.9.12] - 2026-12-10
+
+### Fixed
+- Fix lost updates in the slurmrestd API by handling requests one at a time, so concurrent writers no longer overwrite each other's changes
+
 ## [0.9.11] - 2026-11-05
 
 ### Added
