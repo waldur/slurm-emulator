@@ -1,10 +1,12 @@
 """REST API server for waldur-site-agent integration."""
 
+import asyncio
 import os
+import weakref
 from datetime import datetime
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
 from emulator import __version__
@@ -137,6 +139,25 @@ class EmulatorServer:
         # Seed usable QoS classes on first run so accounts can be assigned QoS.
         if self.database.bootstrap_default_qos():
             self.database.save_state()
+
+        # Every request starts from the state file, as the slurmrestd plane and
+        # the CLI commands do. The file is shared with them, and every write
+        # here saves the whole database back: from a snapshot taken at startup
+        # that would drop whatever they wrote since. Requests run one at a time
+        # from the reload through their save; one lock per event loop, made in
+        # it (an asyncio.Lock binds to the loop current when made on Python 3.9).
+        request_locks: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+        @self.app.middleware("http")
+        async def fresh_state_per_request(request: Request, call_next):
+            loop = asyncio.get_running_loop()
+            lock = request_locks.get(loop)
+            if lock is None:
+                lock = request_locks[loop] = asyncio.Lock()
+            async with lock:
+                self.database.load_state()
+                self.time_engine.reload_state()
+                return await call_next(request)
 
         # Setup routes
         self._setup_routes()

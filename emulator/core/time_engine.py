@@ -114,6 +114,10 @@ class TimeEngine:
         except Exception:
             pass  # Ignore save errors
 
+    def reload_state(self) -> None:
+        """Re-read the time file: another process may have moved the clock."""
+        self._load_state()
+
     def _load_state(self) -> None:
         """Load time state from file."""
         try:
