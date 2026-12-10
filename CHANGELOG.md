@@ -4,6 +4,11 @@ All notable changes to slurm-emulator will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.9.13] - 2026-12-11
+
+### Fixed
+- Fix control API writes overwriting changes made by slurmrestd since startup by reloading the state file on every control API request
+
 ## [0.9.12] - 2026-12-10
 
 ### Fixed
