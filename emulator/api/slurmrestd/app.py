@@ -31,6 +31,7 @@ from emulator.api.slurmrestd.envelope import (
     reject_response,
     slurm_error,
 )
+from emulator.api.slurmrestd.faults import FaultMiddleware
 from emulator.api.slurmrestd.routers import slurmctld, slurmdb
 
 DEFAULT_PORT = 6820
@@ -131,6 +132,9 @@ def create_app() -> FastAPI:
         if query and not query_string_parses(query):
             return reject_response(SLURM_ERROR)
         return await call_next(request)
+
+    # Added last, so outermost: a delayed request must not hold the lock above.
+    app.add_middleware(FaultMiddleware)
 
     @app.exception_handler(SlurmdbRequestError)
     async def handle_slurmdb_request_error(

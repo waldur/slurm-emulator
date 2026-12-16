@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from emulator.commands.dispatcher import SlurmEmulator
-from emulator.core import nss
+from emulator.core import faults, nss
 from emulator.core.accounting import ESLURM_USER_ID_UNKNOWN, admit_job
 from emulator.core.cluster_model import compress_hostlist
 from emulator.core.database import Job
@@ -202,6 +202,8 @@ def _run_slurm(user: str, argv: list[str]) -> tuple[str, str, int]:
     err = io.StringIO()
     try:
         with contextlib.redirect_stderr(err):
+            if faults.hit_command(name, args):
+                return "", "", 0
             emu = _new_emulator()
             emu.caller = user
             if name in {"sacct", "sacctmgr", "sshare", "sreport", "sinfo", "scancel", "id"}:

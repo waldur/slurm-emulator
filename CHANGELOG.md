@@ -4,6 +4,11 @@ All notable changes to slurm-emulator will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+- Let tests inject faults into `sacctmgr`, `sacct`, `scontrol` and the matching slurmrestd endpoints over the control API (`/api/faults`): fail, hang, delay or answer with nothing, per verb and for a number of calls
+
 ## [0.9.13] - 2026-12-11
 
 ### Fixed
