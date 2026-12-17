@@ -1,6 +1,7 @@
 """Fault injection: control API, command line, SSH plane and slurmrestd."""
 
 import asyncio
+import concurrent.futures
 import os
 import shutil
 import subprocess
@@ -161,6 +162,47 @@ def test_ssh_plane(control):
         1,
     )
     assert server._run_slurm("alice", ["sacct"]) == ("", "", 0)
+
+
+def test_ssh_command_whose_session_closed_while_it_waited_has_no_effect(control):
+    server = pytest.importorskip("emulator.api.ssh.server")
+    _set(control, command="sacctmgr", verb="add", kind="delay", seconds=30, calls=1)
+    started = time.monotonic()
+    out, _, code = server._run_slurm(
+        "root", ["sacctmgr", "-i", "add", "account", "gone"], caller_left=lambda: True
+    )
+    assert (out, code) == ("", 255)
+    assert time.monotonic() - started < 5
+    assert "gone" not in server._run_slurm("root", ["sacctmgr", "-nP", "list", "account"])[0]
+
+
+class TestFaultFile:
+    """Commands only read it: a job's own user cannot write it."""
+
+    def test_gone_once_no_fault_is_left(self, control):
+        _set(control, command="sacct", kind="fail")
+        _set(control, command="sacctmgr", kind="fail", calls=1)
+        assert faults.faults_file().exists()
+        control.delete("/api/faults", params={"command": "sacct"})
+        assert faults.faults_file().exists()
+        assert _run("sacctmgr", "list", "account").returncode == 1
+        assert not faults.faults_file().exists()
+
+    def test_read_only_file_still_hits_and_lets_others_through(self, control):
+        _set(control, command="sacct", kind="fail", message="down")
+        faults.faults_file().chmod(0o444)
+        assert _run("sacctmgr", "-nP", "list", "account").returncode == 0
+        result = _run("sacct")
+        assert (result.returncode, result.stderr) == (1, "sacct: error: down\n")
+
+    def test_counted_calls_shared_by_processes(self, control):
+        _set(control, command="sacctmgr", verb="list", kind="fail", calls=3)
+        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+            codes = list(
+                pool.map(lambda _: _run("sacctmgr", "list", "account").returncode, range(6))
+            )
+        assert sorted(codes) == [0, 0, 0, 1, 1, 1]
+        assert control.get("/api/faults").json() == []
 
 
 class TestSlurmrestd:

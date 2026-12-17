@@ -310,8 +310,9 @@ curl -X DELETE http://localhost:8080/api/faults                              # c
 - **`calls`** is how many calls are hit. The fault is taken off the list as soon as the
   last one starts, so polling `GET /api/faults` shows when a delayed call is waiting.
 - **`empty`** and **`fail`** change nothing: an `add` under them adds nothing.
-- A delayed or hanging call blocks no other. If its caller dies while it waits, it
-  has no effect.
+- A delayed or hanging call blocks no other. If its caller goes away while it waits
+  (slurmrestd's client, or the SSH session), it is dropped and has no effect. An
+  executable run directly is a process of its own: it is gone only when killed.
 - Over slurmrestd, `GET` is `list`/`show` and `DELETE` is `remove`/`delete`.
   `POST` to `accounts_association/` and `users_association/` is `add`; any other `POST`
   adds or updates, so it matches both `add` and `modify`. `/slurmdb/.../jobs/` is `sacct`.

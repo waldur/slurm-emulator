@@ -32,6 +32,7 @@ import os
 import platform
 import shlex
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 
@@ -190,19 +191,22 @@ def _advance(emu: SlurmEmulator) -> None:
         emu.database.save_state()
 
 
-def _run_slurm(user: str, argv: list[str]) -> tuple[str, str, int]:
+def _run_slurm(
+    user: str, argv: list[str], caller_left: Optional[Callable[[], bool]] = None
+) -> tuple[str, str, int]:
     """Dispatch a Slurm command, never letting it crash the SSH session.
 
     The emulator's command layer prints errors to stderr and raises
     SystemExit; we capture that stream and turn the exit into a real
-    (stdout, stderr, code) triple for the SSH channel.
+    (stdout, stderr, code) triple for the SSH channel. ``caller_left`` tells
+    whether the session is gone, for a fault's wait (emulator/core/faults.py).
     """
     name = argv[0]
     args = argv[1:]
     err = io.StringIO()
     try:
         with contextlib.redirect_stderr(err):
-            if faults.hit_command(name, args):
+            if faults.hit_command(name, args, caller_left):
                 return "", "", 0
             emu = _new_emulator()
             emu.caller = user
@@ -521,7 +525,9 @@ async def _handle_process(process) -> None:  # pragma: no cover - needs a live s
     if argv is not None:
         # Slurm commands don't consume file stdin; run on the executor.
         loop = asyncio.get_event_loop()
-        stdout, stderr, code = await loop.run_in_executor(None, _run_slurm, user, argv)
+        stdout, stderr, code = await loop.run_in_executor(
+            None, _run_slurm, user, argv, process.channel.is_closing
+        )
     else:
         # Shell/filesystem commands may receive stdin (e.g. base64 -d > file).
         stdout, stderr, code = await _run_shell_async(user, command, process)

@@ -5,6 +5,9 @@ to the state file, so every process sharing the state sees the same faults: the
 ``sacctmgr``/``sacct``/``scontrol`` executables, the SSH plane and slurmrestd.
 Without a fault the file does not exist. The interactive shell ignores faults.
 
+A command only reads the file, so one run as a user who cannot write it (a
+job's own user) goes ahead; it writes only to count a call against a fault.
+
 Not an emulation of anything in Slurm: what a caller sees is the shape of a
 failure, with whatever message the test chose.
 """
@@ -16,7 +19,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
@@ -89,25 +92,58 @@ def faults_file() -> Path:
     return state.with_name(f"{state.stem}_faults.json")
 
 
+def _parse(content: str) -> list[Fault]:
+    return [Fault(**item) for item in json.loads(content)] if content else []
+
+
+def _read() -> list[Fault]:
+    """The faults, read under a shared lock; none when there is no file."""
+    try:
+        with faults_file().open() as f:
+            fcntl.flock(f, fcntl.LOCK_SH)
+            return _parse(f.read())
+    except FileNotFoundError:
+        return []
+
+
 @contextmanager
 def _locked() -> Iterator[list[Fault]]:
-    """The faults, locked against every other process; changes are saved."""
-    with faults_file().open("a+") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+    """The faults, locked against every other process; changes are saved.
+
+    The file goes when the last fault does, so that commands stop reading it.
+    """
+    path = faults_file()
+    with _open_locked(path) as f:
         f.seek(0)
-        content = f.read()
-        faults = [Fault(**item) for item in json.loads(content)] if content else []
+        faults = _parse(f.read())
         yield faults
-        f.seek(0)
-        f.truncate()
-        json.dump([fault.model_dump() for fault in faults], f)
+        if faults:
+            f.seek(0)
+            f.truncate()
+            json.dump([fault.model_dump() for fault in faults], f)
+        else:
+            # Unlinked while still locked: a writer waiting on this file
+            # finds it gone once it has the lock, and opens it anew.
+            path.unlink(missing_ok=True)
+
+
+@contextmanager
+def _open_locked(path: Path) -> Iterator[Any]:
+    """The file, opened and locked for writing; the one at the path when locked."""
+    while True:
+        with path.open("a+") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                current = path.stat().st_ino == os.fstat(f.fileno()).st_ino
+            except FileNotFoundError:
+                current = False
+            if current:
+                yield f
+                return
 
 
 def list_faults() -> list[Fault]:
-    if not faults_file().exists():
-        return []
-    with _locked() as faults:
-        return list(faults)
+    return _read()
 
 
 def set_fault(fault: Fault) -> None:
@@ -119,7 +155,7 @@ def set_fault(fault: Fault) -> None:
 
 def clear_faults(command: Optional[str] = None, verb: Optional[str] = None) -> None:
     """Remove every fault, those of one command, or the one for its verb."""
-    if not faults_file().exists():
+    if not _read():
         return
     if command and verb:
         verb = canonical_verb(command, verb)
@@ -137,13 +173,13 @@ def claim(command: str, verbs: tuple[str, ...]) -> Optional[Fault]:
     A fault for the verb wins over one for the whole command. Pings are health
     checks: only a fault naming ``ping`` hits them.
     """
-    if not faults_file().exists():
-        return None
+    fault = _match(_read(), command, verbs)
+    if fault is None or fault.calls is None:
+        return fault
+    # Counted: claim the call under the write lock, where another process may
+    # have taken the last one meanwhile.
     with _locked() as faults:
-        candidates = [f for f in faults if f.command == command]
-        fault = next((f for f in candidates if f.verb in verbs), None)
-        if fault is None and "ping" not in verbs:
-            fault = next((f for f in candidates if f.verb is None), None)
+        fault = _match(faults, command, verbs)
         if fault is None:
             return None
         hit = fault.model_copy()
@@ -152,6 +188,14 @@ def claim(command: str, verbs: tuple[str, ...]) -> Optional[Fault]:
             if fault.calls == 0:
                 faults.remove(fault)
         return hit
+
+
+def _match(faults: list[Fault], command: str, verbs: tuple[str, ...]) -> Optional[Fault]:
+    candidates = [f for f in faults if f.command == command]
+    fault = next((f for f in candidates if f.verb in verbs), None)
+    if fault is None and "ping" not in verbs:
+        fault = next((f for f in candidates if f.verb is None), None)
+    return fault
 
 
 # --- Command line ---
@@ -169,23 +213,39 @@ def _cli_verbs(command: str, args: list[str]) -> tuple[str, ...]:
     return ()
 
 
-def hit_command(command: str, args: list[str]) -> bool:
+def hit_command(
+    command: str, args: list[str], caller_left: Optional[Callable[[], bool]] = None
+) -> bool:
     """Apply the fault for a command line; call before loading any state.
 
     Returns whether the command must do nothing and succeed. Waits out a delay,
-    and exits for a failure and at the end of a hang.
+    and exits for a failure and at the end of a hang. ``caller_left`` tells,
+    where it can be known, whether whoever ran the command is gone: then it is
+    dropped as soon as they are, as a killed command would be.
     """
     if command not in VERBS:
         return False
     fault = claim(command, _cli_verbs(command, args))
     if fault is None:
         return False
-    if fault.seconds is not None:
-        time.sleep(fault.seconds)
+    if fault.seconds is not None and _caller_left_during(fault.seconds, caller_left):
+        raise SystemExit(255)
     if fault.kind in (FAIL, HANG):
         print(f"{command}: error: {fault.message}", file=sys.stderr)
         raise SystemExit(fault.exit_code)
     return fault.kind == EMPTY
+
+
+def _caller_left_during(seconds: float, caller_left: Optional[Callable[[], bool]]) -> bool:
+    if caller_left is None:
+        time.sleep(seconds)
+        return False
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0:
+        if caller_left():
+            return True
+        time.sleep(min(left, 0.2))
+    return caller_left()
 
 
 # --- slurmrestd ---
