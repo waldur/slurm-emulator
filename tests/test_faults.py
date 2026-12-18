@@ -236,6 +236,13 @@ class TestSlurmrestd:
         _set(control, command="scontrol", verb="ping", kind="fail")
         assert restd.get(f"/slurm/{V}/ping/", headers=HEADERS).status_code == 500
 
+    def test_slurmdbd_ping_is_hit_only_by_a_fault_for_it(self, control, restd):
+        _set(control, command="sacctmgr", kind="fail")
+        assert restd.get(f"/slurmdb/{V}/ping/", headers=HEADERS).status_code == 200
+        _set(control, command="sacctmgr", verb="ping", kind="fail")
+        assert restd.get(f"/slurmdb/{V}/ping/", headers=HEADERS).status_code == 500
+        assert restd.get(f"/slurm/{V}/ping/", headers=HEADERS).status_code == 200
+
     @pytest.mark.parametrize(
         ("method", "path", "expected"),
         [

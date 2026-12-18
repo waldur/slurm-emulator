@@ -30,9 +30,10 @@ FAIL, HANG, DELAY, EMPTY = "fail", "hang", "delay", "empty"
 KINDS = (FAIL, HANG, DELAY, EMPTY)
 TIMED = (HANG, DELAY)
 
-# The verbs a fault can name. sacct has none.
+# The verbs a fault can name. sacct has none. sacctmgr's ``ping`` is slurmdbd's
+# (slurmrestd's /slurmdb/.../ping/); the emulator's sacctmgr has no such command.
 VERBS: dict[str, tuple[str, ...]] = {
-    "sacctmgr": ("add", "modify", "list", "remove"),
+    "sacctmgr": ("add", "modify", "list", "remove", "ping"),
     "sacct": (),
     "scontrol": (
         "show",

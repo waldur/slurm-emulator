@@ -316,8 +316,8 @@ curl -X DELETE http://localhost:8080/api/faults                              # c
 - Over slurmrestd, `GET` is `list`/`show` and `DELETE` is `remove`/`delete`.
   `POST` to `accounts_association/` and `users_association/` is `add`; any other `POST`
   adds or updates, so it matches both `add` and `modify`. `/slurmdb/.../jobs/` is `sacct`.
-- Pings are only hit by a `scontrol` fault for the verb `ping`, so health checks keep
-  passing.
+- Pings are health checks: only a fault for the verb `ping` hits them, `scontrol`'s
+  for `/slurm/.../ping/` and `sacctmgr`'s for slurmdbd's `/slurmdb/.../ping/`.
 
 Faults are kept next to the state file (`<state file>_faults.json`, or
 `SLURM_EMULATOR_FAULTS_FILE`), and outlive a restart if it does.
