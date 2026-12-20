@@ -179,6 +179,14 @@ class TestRestSubmit:
         assert row["group"] == "hpc_9001"
 
 
+@pytest.fixture
+def job_scripts(cluster_fs):
+    """The ``job.sh`` the tests submit, in each login's home."""
+    for user in ("alice", "bob", "hpc_9001", "ghost"):
+        cluster_fs(user)
+
+
+@pytest.mark.usefixtures("job_scripts")
 class TestSshPlane:
     def test_sbatch_and_scontrol_show_real_ids(self, emu, nss_on):
         out, err, code = server._sbatch(emu, "hpc_9001", ["job.sh"])

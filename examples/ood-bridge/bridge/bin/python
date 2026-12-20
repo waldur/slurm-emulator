@@ -1,0 +1,4 @@
+#!/bin/sh
+# OnDemand runs an app's own bin/python when it has one
+# (/opt/ood/nginx_stage/bin/python); RHEL 9 has python3 only.
+exec /usr/bin/python3 "$@"

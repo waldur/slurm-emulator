@@ -37,6 +37,25 @@ def state_env(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def cluster_fs(tmp_path, monkeypatch):
+    """A private cluster filesystem (SLURM_EMULATOR_FS_ROOT).
+
+    Returns a writer of a batch script into a login's home, as a user would
+    upload it.
+    """
+    root = tmp_path / "fs"
+    monkeypatch.setenv("SLURM_EMULATOR_FS_ROOT", str(root))
+
+    def script(user, name="job.sh", body="#!/bin/bash\nhostname\n"):
+        home = root / "home" / user
+        home.mkdir(parents=True, exist_ok=True)
+        (home / name).write_text(body)
+        return f"/home/{user}/{name}"
+
+    return script
+
+
+@pytest.fixture
 def restd(state_env):  # noqa: ARG001 - fixture sets the state env vars
     """TestClient for the slurmrestd app with isolated state."""
     return TestClient(create_app())

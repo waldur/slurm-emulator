@@ -56,11 +56,24 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from emulator.api.slurmrestd.schemas import reservation_to_dict, uint_no_val
+from emulator.api.slurmrestd.schemas import (
+    PARTITION_RANGES,
+    all_node_names,
+    ctld_job_to_dict,
+    node_to_dict,
+    partition_to_dict,
+    reservation_to_dict,
+    uint_no_val,
+)
 from emulator.commands import scontrol_info
 from emulator.commands.slurm_time import ParseTimeError, parse_time
 from emulator.core import reservations as resv_core
-from emulator.core.cluster_model import NODE_CPUS, compress_hostlist, sync_reservations
+from emulator.core.cluster_model import (
+    NODE_CPUS,
+    compress_hostlist,
+    node_views,
+    sync_reservations,
+)
 from emulator.core.database import Reservation, SlurmDatabase
 from emulator.core.reservations import (
     ReservationDesc,
@@ -442,9 +455,13 @@ class ScontrolEmulator:
         name: Optional[str] = val or (args[1] if len(args) == 2 else None)
         # Entity prefixes and minimum lengths of slurm://src/scontrol/scontrol.c#_show_it.
         if _tag_is(tag, "jobs", 1) or _tag_is(tag, "jobid", 1):
-            return self._show_job(name, one_liner)
+            return self._show_job(name, one_liner, as_json)
         if _tag_is(tag, "partitions", 2) or _tag_is(tag, "partitionname", 2):
-            return self._show_partition(name, one_liner)
+            return self._show_partition(name, one_liner, as_json)
+        if as_json and (_tag_is(tag, "nodes", 1) or _tag_is(tag, "nodename", 1)):
+            # Only the JSON form: slurm://src/scontrol/info_node.c#scontrol_print_node_list
+            # dumps OPENAPI_NODES_RESP, the shape of slurmrestd's /nodes/.
+            return self._show_nodes_json(name)
         if not (_tag_is(tag, "reservations", 1) or _tag_is(tag, "reservationname", 1)):
             return self._fail(f"scontrol: unsupported: show {args[0]}")
         now = self._refresh()
@@ -453,7 +470,9 @@ class ScontrolEmulator:
         if name:
             records = [r for r in records if r.name == name][:1]
         if as_json:
-            return self._json(records, now)
+            return self._dump(
+                "reservations", [reservation_to_dict(r) for r in records], now, ["reservation"]
+            )
         out = "".join(sprint_reservation(r, now, one_liner) for r in records)
         if not records:
             if name:
@@ -462,12 +481,20 @@ class ScontrolEmulator:
             return "No reservations in the system\n"
         return out
 
-    def _show_partition(self, name: Optional[str], one_liner: bool) -> str:
+    def _show_partition(self, name: Optional[str], one_liner: bool, as_json: bool = False) -> str:
         """slurm://src/scontrol/info_part.c#scontrol_print_part."""
         names = scontrol_info.partitions()
         default = names[0] if names else None
         if name:
             names = [n for n in names if n == name][:1]
+        if as_json:
+            # OPENAPI_PARTITION_RESP (slurm://src/scontrol/info_part.c#OPENAPI_PARTITION_RESP@26.05,25.11,25.05,24.11).
+            return self._dump(
+                "partitions",
+                [partition_to_dict(n) for n in names if n in PARTITION_RANGES],
+                self._now(),
+                ["partition"],
+            )
         out = "".join(scontrol_info.sprint_partition(n, n == default, one_liner) for n in names)
         if not names:
             if name:
@@ -476,7 +503,7 @@ class ScontrolEmulator:
             return "No partitions in the system\n"
         return out
 
-    def _show_job(self, job_id: Optional[str], one_liner: bool) -> str:
+    def _show_job(self, job_id: Optional[str], one_liner: bool, as_json: bool = False) -> str:
         """slurm://src/scontrol/info_job.c#scontrol_print_job."""
         if job_id and not all(c.isdigit() or c in "_+" for c in job_id):
             return self._fail("scontrol_print_job error: Invalid job id specified")
@@ -489,6 +516,9 @@ class ScontrolEmulator:
             if not jobs:
                 # slurm_load_job() refuses an id the controller does not hold.
                 return self._fail("slurm_load_jobs error: Invalid job id specified")
+        if as_json:
+            # OPENAPI_JOB_INFO_RESP (slurm://src/scontrol/info_job.c#OPENAPI_JOB_INFO_RESP@26.05,25.11,25.05,24.11).
+            return self._dump("jobs", [ctld_job_to_dict(j) for j in jobs], now, ["job"])
         if not jobs:
             return "No jobs in the system\n"
         return "".join(scontrol_info.sprint_job(j, now, one_liner) for j in jobs)
@@ -566,11 +596,24 @@ class ScontrolEmulator:
         """slurm://src/scontrol/scontrol.c#_print_ping (one primary controller)."""
         return "Slurmctld(primary) at localhost is UP\n"
 
-    def _json(self, records: list[Reservation], now: datetime) -> str:
-        """``scontrol --json show reservation`` (OPENAPI_RESERVATION_RESP via DATA_DUMP_CLI)."""
+    def _show_nodes_json(self, name: Optional[str]) -> str:
+        now = self._refresh()
+        views = node_views(self.database, now)
+        names = [n for n in all_node_names() if not name or n == name]
+        ts = int(now.timestamp())
+        return self._dump(
+            "nodes", [node_to_dict(n, ts, views.get(n)) for n in names], now, ["node"]
+        )
+
+    def _dump(self, key: str, items: list, now: datetime, command: list[str]) -> str:
+        """``scontrol --json show …``: the slurmrestd response shape.
+
+        The CLI dumps the type slurmrestd answers with
+        (slurm://src/scontrol/info_res.c#OPENAPI_RESERVATION_RESP@26.05,25.11,25.05,24.11).
+        """
         release = current()
         body = {
-            "reservations": [reservation_to_dict(r) for r in records],
+            key: items,
             "last_update": uint_no_val(int(now.timestamp())),
             "meta": {
                 "plugin": {
@@ -578,7 +621,7 @@ class ScontrolEmulator:
                     "name": "",
                     "data_parser": f"data_parser/{release.api_version}",
                 },
-                "command": ["show", "reservation"],
+                "command": ["show", *command],
                 "slurm": {
                     "version": release.version_parts,
                     "release": release.release,

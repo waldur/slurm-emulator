@@ -1,0 +1,12 @@
+# The cluster as OnDemand knows it. The bridge reads the same file: Slurm
+# commands run over SSH on job.submit_host, as ood_core runs them.
+---
+v2:
+  metadata:
+    title: "HPC demo (emulated)"
+  login:
+    host: "slurm"
+  job:
+    adapter: "slurm"
+    cluster: "hpc-demo"
+    submit_host: "slurm"

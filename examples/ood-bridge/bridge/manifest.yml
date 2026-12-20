@@ -1,0 +1,6 @@
+---
+name: Waldur bridge
+description: |-
+  JSON API for Waldur's HPC workspace: jobs, cluster status and files, run as
+  you. Reachable with a Waldur-issued token only; it has no page of its own.
+# No category: it does not appear in the dashboard's menus.

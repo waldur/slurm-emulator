@@ -221,6 +221,14 @@ class TestRestSubmit:
         assert body["warnings"]
 
 
+@pytest.fixture
+def job_scripts(cluster_fs):
+    """The ``job.sh`` the tests submit, in each login's home."""
+    for user in ("alice", "bob", "hpc_9001", "ghost"):
+        cluster_fs(user)
+
+
+@pytest.mark.usefixtures("job_scripts")
 class TestSshSbatch:
     def test_member_and_non_member(self, state_env, enforced):
         _seed(state_env)

@@ -28,6 +28,7 @@ import asyncio
 import contextlib
 import functools
 import io
+import json
 import os
 import platform
 import shlex
@@ -35,12 +36,16 @@ import subprocess
 from pathlib import Path
 from typing import Any, Optional
 
+from emulator.api.slurmrestd.envelope import strerror
+from emulator.api.slurmrestd.schemas import ctld_job_to_dict, uint_no_val
 from emulator.commands.dispatcher import SlurmEmulator
 from emulator.core import nss
-from emulator.core.accounting import ESLURM_USER_ID_UNKNOWN, admit_job
+from emulator.core.accounting import ESLURM_USER_ID_UNKNOWN
 from emulator.core.cluster_model import compress_hostlist
-from emulator.core.database import Job
+from emulator.core.reservations import time_str2mins
 from emulator.core.scheduler import advance_job_states, job_clock_now
+from emulator.core.submission import submit_batch
+from emulator.slurm_version import current
 
 try:
     import asyncssh
@@ -190,7 +195,7 @@ def _advance(emu: SlurmEmulator) -> None:
         emu.database.save_state()
 
 
-def _run_slurm(user: str, argv: list[str]) -> tuple[str, str, int]:
+def _run_slurm(user: str, argv: list[str], stdin: Optional[str] = None) -> tuple[str, str, int]:
     """Dispatch a Slurm command, never letting it crash the SSH session.
 
     The emulator's command layer prints errors to stderr and raises
@@ -217,10 +222,11 @@ def _run_slurm(user: str, argv: list[str]) -> tuple[str, str, int]:
                 code = getattr(getattr(emu, name, None), "exit_code", 0) or 0
                 return _nl(out), err.getvalue(), code
             if name == "sbatch":
-                return _sbatch(emu, user, args)
+                return _sbatch(emu, user, args, stdin)
             if name == "squeue":
                 _advance(emu)
-                return _nl(_squeue(emu)), err.getvalue(), 0
+                out, serr, code = _squeue(emu, user, args)
+                return out, serr or err.getvalue(), code
             if name == "scontrol":
                 _advance(emu)
                 out, serr, code = _scontrol(emu, args)
@@ -271,49 +277,199 @@ def _flag_value(args: list[str], short: str, long: str) -> Optional[str]:
     return None
 
 
-def _sbatch(emu: SlurmEmulator, user: str, args: list[str]) -> tuple[str, str, int]:
-    name = _flag_value(args, "-J", "--job-name") or "batch"
-    partition = _flag_value(args, "-p", "--partition") or "compute"
-    script_path = next((a for a in args if not a.startswith("-")), "")
-    # Same admission as REST submit (emulator/core/accounting.py); sbatch
-    # reports the errno text through
-    # slurm://src/sbatch/sbatch.c#"Batch job submission failed".
-    admission = admit_job(emu.database, user, _flag_value(args, "-A", "--account") or "", partition)
-    if admission.error is not None:
-        if admission.error == ESLURM_USER_ID_UNKNOWN:
-            return "", f"sbatch: error: {admission.message}\n", 1
+# sbatch options the emulator reads, as slurm://src/common/slurm_opt.c#common_options
+# names them: long name -> (short letter, job_desc field or None, takes a value).
+_SBATCH_OPTIONS: dict[str, tuple[str, Optional[str], bool]] = {
+    "account": ("A", "account", True),
+    "partition": ("p", "partition", True),
+    "job-name": ("J", "name", True),
+    "output": ("o", "standard_output", True),
+    "error": ("e", "standard_error", True),
+    "input": ("i", "standard_input", True),
+    "chdir": ("D", "current_working_directory", True),
+    "nodes": ("N", "nodes", True),
+    "ntasks": ("n", "tasks", True),
+    "ntasks-per-node": ("", "tasks_per_node", True),
+    "cpus-per-task": ("c", "cpus_per_task", True),
+    "mem": ("", "memory_per_node", True),
+    "time": ("t", "time_limit", True),
+    "reservation": ("", "reservation", True),
+    "qos": ("q", "qos", True),
+    "constraint": ("C", "constraints", True),
+    "gres": ("", None, True),
+    "gpus": ("G", None, True),
+    "export": ("", None, True),
+    "exclusive": ("", None, False),
+    "hold": ("H", "hold", False),
+    "parsable": ("", None, False),
+    "quiet": ("Q", None, False),
+}
+_SBATCH_SHORT = {short: long for long, (short, _, _) in _SBATCH_OPTIONS.items() if short}
+
+
+class _SbatchUsageError(ValueError):
+    pass
+
+
+def _sbatch_options(args: list[str]) -> tuple[dict[str, Any], list[str]]:
+    """Parse sbatch's options up to the script name: ``({long: value}, rest)``.
+
+    getopt_long rules: ``--opt=v``/``--opt v``/``-Xv``/``-X v``; option
+    parsing stops at the first operand, the script, which is followed by its
+    own arguments (slurm://src/sbatch/opt.c#process_options_first_pass).
+    """
+    options: dict[str, Any] = {}
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            return options, args[i + 1 :]
+        if not arg.startswith("-") or arg == "-":
+            return options, args[i:]
+        if arg.startswith("--"):
+            name, eq, value = arg[2:].partition("=")
+        else:
+            name, value = _SBATCH_SHORT.get(arg[1], ""), arg[2:]
+            eq = "=" if value else ""
+            if not name:
+                raise _SbatchUsageError(f"sbatch: invalid option -- '{arg[1]}'")
+        if name not in _SBATCH_OPTIONS:
+            raise _SbatchUsageError(f"sbatch: unrecognized option '{arg}'")
+        takes_value = _SBATCH_OPTIONS[name][2]
+        if takes_value and not eq:
+            if i + 1 >= len(args):
+                raise _SbatchUsageError(f"sbatch: option '{arg}' requires an argument")
+            i += 1
+            value = args[i]
+        options[name] = value if takes_value else True
+        i += 1
+    return options, []
+
+
+def _script_directives(script: str) -> list[str]:
+    """``#SBATCH`` (and legacy ``#SLURM``) arguments, until the first command line.
+
+    slurm://src/sbatch/opt.c#_opt_batch_script: blank lines and other comments
+    are skipped; the first line that is neither ends the directives.
+    """
+    tokens: list[str] = []
+    for line in script.splitlines()[1:]:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        for magic in ("#SBATCH", "#SLURM"):
+            if stripped.startswith(magic):
+                body = stripped[len(magic) :].split(" #", 1)[0]
+                tokens.extend(shlex.split(body, comments=False))
+                break
+        else:
+            if stripped.startswith("#"):
+                continue
+            break
+    return tokens
+
+
+def _mem_mb(value: str) -> int:
+    """``--mem`` in megabytes (slurm://src/common/proc_args.c#str_to_mbytes)."""
+    text = value.strip().upper()
+    scale = {"K": 1 / 1024, "M": 1, "G": 1024, "T": 1024 * 1024}
+    if text and text[-1] in scale:
+        return int(float(text[:-1]) * scale[text[-1]])
+    return int(text)
+
+
+def _sbatch_script(user: str, path: str) -> Optional[str]:
+    """The script at ``path`` on the cluster (relative to the login's home)."""
+    file = _fs_root() / path.lstrip("/") if path.startswith("/") else _user_home(user) / path
+    try:
+        return file.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def sbatch_script_operand(args: list[str]) -> Optional[str]:
+    """The script file named on the command line, if any (else stdin is read)."""
+    try:
+        _, rest = _sbatch_options(args)
+    except _SbatchUsageError:
+        return None
+    return rest[0] if rest else None
+
+
+def _sbatch(
+    emu: SlurmEmulator, user: str, args: list[str], stdin: Optional[str] = None
+) -> tuple[str, str, int]:
+    """``sbatch [options] [script [args]]`` -- the script from a file or stdin.
+
+    Options from ``#SBATCH`` lines first, the command line wins
+    (slurm://src/sbatch/opt.c#process_options_second_pass); then the same
+    admission as slurmrestd's submit (emulator/core/submission.py).
+    """
+    try:
+        cli, rest = _sbatch_options(args)
+    except _SbatchUsageError as exc:
+        return "", f'{exc}\nTry "sbatch --help" for more information\n', 1
+    if rest:
+        script = _sbatch_script(user, rest[0])
+        if script is None:
+            # slurm://src/sbatch/sbatch.c#_get_script_buffer
+            return "", f"sbatch: error: Unable to open file {rest[0]}\n", 1
+    else:
+        script = stdin or ""
+        if not script:
+            return "", "sbatch: error: Batch script is empty!\n", 1
+    if not script.startswith("#!"):
+        # slurm://src/sbatch/sbatch.c#has_shebang
         return (
             "",
-            "sbatch: error: Batch job submission failed: "
-            "Invalid account or account/partition combination specified\n",
+            "sbatch: error: This does not look like a batch script.  The first\n"
+            "sbatch: error: line must start with #! followed by the path to an"
+            " interpreter.\n"
+            "sbatch: error: For instance: #!/bin/sh\n",
             1,
         )
-    identity = admission.identity
-    account = admission.account
+    try:
+        options, _ = _sbatch_options(_script_directives(script))
+    except _SbatchUsageError as exc:
+        return "", f"{exc}\n", 1
+    options.update(cli)
+    job_desc: dict[str, Any] = {}
+    try:
+        for name, value in options.items():
+            field = _SBATCH_OPTIONS[name][1]
+            if field is None:
+                continue
+            if field == "time_limit":
+                minutes = time_str2mins(str(value))
+                if minutes is None:
+                    return "", "sbatch: error: Invalid time limit specification\n", 1
+                job_desc[field] = minutes
+            elif field == "memory_per_node":
+                job_desc[field] = _mem_mb(str(value))
+            elif field in ("tasks", "tasks_per_node", "cpus_per_task"):
+                job_desc[field] = int(value)
+            else:
+                job_desc[field] = value
+    except ValueError:
+        return "", f"sbatch: error: invalid {name} value: {value}\n", 1
+    if options.get("exclusive"):
+        job_desc["shared"] = ["none"]
+    gres_args = [f"--{k}={v}" for k, v in options.items() if k in ("gres", "gpus")]
+    job_desc.update(_sbatch_gpus(gres_args))
+    export = str(options.get("export") or "")
+    job_desc["environment"] = [item for item in export.split(",") if "=" in item]
 
-    gpus = _sbatch_gpus(args)
-    jid = emu.database.allocate_job_id()
-    emu.database.add_job(
-        Job(
-            job_id=str(jid),
-            account=account,
-            user=user,
-            state="PENDING",
-            submit_time=job_clock_now(emu.time_engine),
-            cluster=emu.database.current_cluster,
-            name=name,
-            partition=partition,
-            working_directory=str(_user_home(user)),
-            script=script_path,
-            uid=identity.uid if identity else None,
-            gid=identity.gid if identity else None,
-            group_name=identity.group if identity else "",
-            tres_per_node=gpus.get("tres_per_node", ""),
-            tres_per_job=gpus.get("tres_per_job", ""),
-        )
-    )
+    submitted = submit_batch(emu.database, emu.time_engine, user, job_desc, script)
+    if submitted.errno is not None:
+        if submitted.errno == ESLURM_USER_ID_UNKNOWN:
+            return "", f"sbatch: error: {submitted.message}\n", 1
+        reason = strerror(submitted.errno)
+        return "", f"sbatch: error: Batch job submission failed: {reason}\n", 1
     emu.database.save_state()
-    return f"Submitted batch job {jid}\n", "", 0
+    if options.get("parsable"):
+        return f"{submitted.job_id}\n", "", 0
+    # slurm://src/sbatch/sbatch.c#"Submitted batch job %u"
+    return f"Submitted batch job {submitted.job_id}\n", "", 0
 
 
 def _sbatch_gpus(args: list[str]) -> dict[str, str]:
@@ -335,7 +491,7 @@ def _sbatch_gpus(args: list[str]) -> dict[str, str]:
     return fields
 
 
-def _squeue(emu) -> str:
+def _squeue_text(emu) -> str:
     st_map = {
         "PENDING": "PD",
         "RUNNING": "R",
@@ -362,6 +518,63 @@ def _squeue(emu) -> str:
             f"{job.job_id} {job.partition} {job.name} {job.user} {st} 0:00 {job.node_count} {where}"
         )
     return "\n".join(rows)
+
+
+# Job states squeue shows without --states: not finished, or still completing
+# (slurm://src/squeue/print.c#_filter_job).
+_SQUEUE_DEFAULT_STATES = {"PENDING", "RUNNING", "SUSPENDED", "COMPLETING", "CONFIGURING"}
+
+
+def _squeue(emu, user: str, args: list[str]) -> tuple[str, str, int]:
+    """``squeue``; ``--json`` dumps OPENAPI_JOB_INFO_RESP.
+
+    The JSON is filtered like the text listing
+    (slurm://src/squeue/print.c#squeue_filter_jobs_for_json).
+    """
+    if "--json" not in args:
+        return _nl(_squeue_text(emu)), "", 0
+    users = _csv(_flag_value(args, "-u", "--user"))
+    if "--me" in args:
+        users = [user]
+    accounts = _csv(_flag_value(args, "-A", "--account"))
+    job_ids = _csv(_flag_value(args, "-j", "--jobs"))
+    states = {s.upper() for s in _csv(_flag_value(args, "-t", "--states"))}
+    jobs = []
+    for job in sorted(emu.database.jobs.values(), key=lambda j: int(j.job_id or 0)):
+        if job.cluster != emu.database.current_cluster:
+            continue
+        if users and job.user not in users:
+            continue
+        if accounts and job.account.lower() not in {a.lower() for a in accounts}:
+            continue
+        if job_ids and str(job.job_id) not in job_ids:
+            continue
+        if "ALL" not in states and job.state not in (states or _SQUEUE_DEFAULT_STATES):
+            continue
+        jobs.append(ctld_job_to_dict(job))
+    now = uint_no_val(int(job_clock_now(emu.time_engine).timestamp()))
+    release = current()
+    body = {
+        "jobs": jobs,
+        "last_backfill": now,
+        "last_update": now,
+        "meta": {
+            "plugin": {"type": "", "name": "", "data_parser": f"data_parser/{release.api_version}"},
+            "command": [],
+            "slurm": {
+                "version": release.version_parts,
+                "release": release.release,
+                "cluster": emu.database.current_cluster,
+            },
+        },
+        "errors": [],
+        "warnings": [],
+    }
+    return json.dumps(body, indent=2) + "\n", "", 0
+
+
+def _csv(value: Optional[str]) -> list[str]:
+    return [v.strip() for v in (value or "").split(",") if v.strip()]
 
 
 def _scontrol(emu, args: list[str]) -> tuple[str, str, int]:
@@ -517,9 +730,13 @@ async def _handle_process(process) -> None:  # pragma: no cover - needs a live s
         return
 
     if argv is not None:
-        # Slurm commands don't consume file stdin; run on the executor.
+        # sbatch without a script file reads the script from stdin, as
+        # ood_core's Slurm adapter sends it; other Slurm commands read none.
+        stdin = None
+        if argv[0] == "sbatch" and sbatch_script_operand(argv[1:]) is None:
+            stdin = await process.stdin.read()
         loop = asyncio.get_event_loop()
-        stdout, stderr, code = await loop.run_in_executor(None, _run_slurm, user, argv)
+        stdout, stderr, code = await loop.run_in_executor(None, _run_slurm, user, argv, stdin)
     else:
         # Shell/filesystem commands may receive stdin (e.g. base64 -d > file).
         stdout, stderr, code = await _run_shell_async(user, command, process)

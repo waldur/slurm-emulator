@@ -460,6 +460,14 @@ so they also appear in the accounting (`/slurmdb` / `sacct`) view. Configurable 
   `SLURM_EMULATOR_GPU_POWER_W` (300) = power model behind the `energy` TRES
   (`emulator/core/energy.py`); joules = node_hours×3600×W (+ GPU-hours×3600×W)
 
+### Login node CLI (SSH plane)
+`sbatch` over SSH reads the script file (or stdin), its `#SBATCH` directives and the common
+options (`slurm://src/common/slurm_opt.c#common_options`), and submits through
+`emulator/core/submission.py#submit_batch`, the path REST submit also takes. `squeue --json` and
+`scontrol --json show job|partition|nodes|reservation` print slurmrestd's shapes, as Slurm ≥ 22.05
+does. `examples/ood-bridge/` puts Waldur's HPC workspace on a real Open OnDemand through an
+OOD system app that drives this CLI as the signed-in user (`verify.py`, 31 checks).
+
 ### Running FireCREST v2 against the emulator
 The emulator can stand in for a real cluster for eth-cscs/firecrest-v2 (scheduler
 plane over slurmrestd + a thin SSH filesystem plane). See

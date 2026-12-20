@@ -34,7 +34,6 @@ from emulator.api.slurmrestd.envelope import (
     ESLURM_REST_INVALID_QUERY,
     ESLURM_REST_UNKNOWN_URL,
     ESLURM_REST_UNKNOWN_URL_METHOD,
-    ESLURM_USER_ID_UNKNOWN,
     SLURMCTLD_PLUGIN,
     SlurmrestdRejectError,
     found_nothing_warning,
@@ -54,20 +53,16 @@ from emulator.api.slurmrestd.schemas import (
     uint_no_val,
 )
 from emulator.api.slurmrestd.state import StateDep
-from emulator.core.accounting import admit_job
 from emulator.core.cluster_model import (
     expand_hostlist,
-    job_may_access,
     node_views,
-    request_fits,
     sync_reservations,
 )
-from emulator.core.database import Job, SlurmDatabase
+from emulator.core.database import SlurmDatabase
 from emulator.core.nss import lookup as nss_lookup
 from emulator.core.reservations import (
     DURATION_INFINITE,
     ESLURM_NODES_BUSY,
-    ESLURM_RESERVATION_ACCESS,
     ESLURM_USER_ID_MISSING,
     ReservationDesc,
     ReservationDescError,
@@ -80,6 +75,7 @@ from emulator.core.reservations import (
 )
 from emulator.core.reservations import find as find_reservation
 from emulator.core.scheduler import advance_job_states, job_clock_now
+from emulator.core.submission import submit_batch
 from emulator.slurm_version import at_least
 
 router = APIRouter(
@@ -111,66 +107,6 @@ async def _json_body(request: Request, keep_type: bool = False) -> object:
     except ValueError:
         raise SlurmrestdRejectError(ESLURM_REST_FAIL_PARSING) from None
     return body if keep_type or isinstance(body, dict) else {}
-
-
-def _submit_int(value: object, default: Optional[int]) -> Optional[int]:
-    """Read an int from a submit field that may be plain, a NO_VAL struct, or a string."""
-    if isinstance(value, dict):
-        if not value.get("set"):
-            return default
-        number = value.get("number", default)
-        return int(number) if isinstance(number, (int, float, str)) else default
-    if isinstance(value, (int, float, str)):
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            return default
-    return default
-
-
-def _submit_nodes(job_desc: dict[str, Any]) -> int:
-    """Minimum node count from ``nodes`` ("4", "2-4", "2-4:2") or ``minimum_nodes``.
-
-    JOB_DESC_MSG_NODES parses the ``nodes`` range into min/max
-    (slurm://src/plugins/data_parser/v0.0.45/parsers.c#JOB_DESC_MSG_NODES@26.05+);
-    the emulator allocates the minimum (see cluster_model deviations).
-    """
-    value = job_desc.get("nodes")
-    if isinstance(value, str) and value.strip():
-        head = value.split(":", 1)[0].split("-", 1)[0].strip()
-        if head.isdigit():
-            return max(int(head), 1)
-    count = _submit_int(value, None)
-    if count:
-        return max(count, 1)
-    minimum = _submit_int(job_desc.get("minimum_nodes"), None)
-    return max(minimum or 1, 1)
-
-
-def _submit_count(value: object) -> int:
-    """Optional positive count (tasks, cpus_per_task, memory_per_node …); 0 = unset."""
-    number = _submit_int(value, None)
-    return number if number and number > 0 else 0
-
-
-def _submit_exclusive(value: object) -> bool:
-    """``shared`` (JOB_SHARED flags): ``none`` / ``topo`` take whole nodes."""
-    flags = [value] if isinstance(value, str) else value if isinstance(value, list) else []
-    return any(str(f).lower() in ("none", "topo") for f in flags)
-
-
-def _env_to_dict(value: object) -> dict[str, str]:
-    """Job ``environment`` is a ``KEY=VALUE`` list in data_parser >=0.0.39; accept dicts too."""
-    if isinstance(value, dict):
-        return {str(k): str(v) for k, v in value.items()}
-    if isinstance(value, list):
-        out: dict[str, str] = {}
-        for item in value:
-            if isinstance(item, str) and "=" in item:
-                key, _, val = item.partition("=")
-                out[key] = val
-        return out
-    return {}
 
 
 # --- ping / diag / conf ---
@@ -295,110 +231,21 @@ async def submit_job(
                 )
             ],
         )
-    partition = job_desc.get("partition") or "compute"
-    # Admission as in slurmctld: the USER_ID parser must resolve the user
-    # (NSS mode, slurm://src/plugins/data_parser/v0.0.45/parsers.c#USER_ID@26.05+),
-    # then _job_create needs an association for the account
-    # (slurm://src/slurmctld/job_mgr.c#_job_create →
-    # slurm://src/common/assoc_mgr.c#assoc_mgr_fill_in_assoc). Both errnos
-    # are in the slurmctld range → 422 (slurm://src/common/http.c#http_status_from_error@25.11+).
-    # NSS lookups may block on the directory, so keep them off the event loop.
-    admission = await run_in_threadpool(
-        admit_job, db, user, job_desc.get("account") or "", partition
-    )
-    if admission.error is not None:
-        source = (
-            "job_desc_msg_t.user_id"
-            if admission.error == ESLURM_USER_ID_UNKNOWN
-            else "slurm_submit_batch_job()"
-        )
-        return _respond(
-            request, state, errors=[slurm_error(admission.message, admission.error, source)]
-        )
-    identity = admission.identity
-    account = admission.account
-
-    # An unknown reservation, or one the job may not use, is refused at submit
-    # (slurm://src/slurmctld/reservation.c#validate_job_resv,
-    # slurm://src/slurmctld/reservation.c#_valid_job_access_resv).
-    reservation = str(job_desc.get("reservation") or "")
-    sync_reservations(db, job_clock_now(state.time_engine))
-    if reservation:
-        resv = db.reservations.get(reservation)
-        probe = Job(
-            job_id="0",
-            account=account,
-            user=user,
-            state="PENDING",
-            uid=identity.uid if identity else None,
-            group_name=identity.group if identity else "",
-        )
-        errno = (
-            ESLURM_RESERVATION_INVALID
-            if resv is None
-            else (None if job_may_access(db, resv, probe) else ESLURM_RESERVATION_ACCESS)
-        )
-        if errno is not None:
-            return _respond(
-                request,
-                state,
-                errors=[slurm_error(strerror(errno), errno, "slurm_submit_batch_job()")],
-            )
-
-    jid = db.allocate_job_id()
-    job = Job(
-        job_id=str(jid),
-        account=account,
-        user=user,
-        state="PENDING",
-        submit_time=job_clock_now(state.time_engine),
-        cluster=db.current_cluster,
-        name=job_desc.get("name") or f"job_{jid}",
-        partition=partition,
-        qos=job_desc.get("qos") or "normal",
-        working_directory=job_desc.get("current_working_directory")
-        or (identity.home if identity and identity.home else f"/home/{user}"),
-        script=script,
-        # From 25.11 slurmctld stores the default path when none is given
-        # (slurm://src/slurmctld/job_mgr.c#DEFAULT_BATCH_STDOUT_PATH@25.11+).
-        standard_output=job_desc.get("standard_output")
-        or ("slurm-%j.out" if at_least("25.11") else ""),
-        standard_error=job_desc.get("standard_error") or "",
-        standard_input=job_desc.get("standard_input") or "/dev/null",
-        # Resource request (slurm://src/plugins/data_parser/v0.0.45/parsers.c#JOB_DESC_MSG@26.05+):
-        # nodes / minimum_nodes, tasks, tasks_per_node, cpus_per_task,
-        # memory_per_node (MB) and time_limit (minutes), each plain or NO_VAL.
-        node_count=_submit_nodes(job_desc),
-        tasks=_submit_count(job_desc.get("tasks")),
-        tasks_per_node=_submit_count(job_desc.get("tasks_per_node")),
-        cpus_per_task=_submit_count(job_desc.get("cpus_per_task")),
-        memory_per_node=_submit_count(job_desc.get("memory_per_node")),
-        reservation=reservation,
-        exclusive=_submit_exclusive(job_desc.get("shared")),
-        # GPU request, as job_desc carries it (``gres/gpu[:type]:N``).
-        tres_per_node=str(job_desc.get("tres_per_node") or ""),
-        tres_per_job=str(job_desc.get("tres_per_job") or ""),
-        # ``hold: true`` is priority 0, a user hold (HOLD overloads priority in
-        # slurm://src/plugins/data_parser/v0.0.45/parsers.c#JOB_DESC_MSG@26.05+).
-        priority=0
-        if job_desc.get("hold") is True
-        else (_submit_int(job_desc.get("priority"), 1) or 1),
-        time_limit=_submit_count(job_desc.get("time_limit")) or None,
-        environment=_env_to_dict(job_desc.get("environment")),
-        constraints=job_desc.get("constraints") or "",
-        uid=identity.uid if identity else None,
-        gid=identity.gid if identity else None,
-        group_name=identity.group if identity else "",
-    )
-    if not request_fits(job):
-        errno = ESLURM_REQUESTED_NODE_CONFIG_UNAVAILABLE
+    submitted = await run_in_threadpool(submit_batch, db, state.time_engine, user, job_desc, script)
+    if submitted.errno is not None:
         return _respond(
             request,
             state,
-            errors=[slurm_error(strerror(errno), errno, "slurm_submit_batch_job()")],
+            errors=[
+                slurm_error(
+                    submitted.message or strerror(submitted.errno),
+                    submitted.errno,
+                    submitted.source,
+                )
+            ],
         )
-    db.add_job(job)
     state.commit()
+    jid = submitted.job_id
 
     # STEP_ID serializes to a string; a batch submission's step is "batch"
     # (STEP_NAMES), matching real slurm's job-submit response.

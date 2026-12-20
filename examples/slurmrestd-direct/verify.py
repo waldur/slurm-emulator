@@ -102,7 +102,13 @@ def through_waldur(waldur: Waldur) -> None:
     for user in ("alice", "bob", "mallory"):
         waldur.login(user)
 
-    listed = waldur.call("alice", "GET", "/hpc-workspaces/").json()
+    # Only this offering's workspaces: ../ood-bridge adds another offering
+    # on the same Slurm accounts.
+    listed = [
+        w
+        for w in waldur.call("alice", "GET", "/hpc-workspaces/").json()
+        if w["offering_name"] == "Cluster via slurmrestd"
+    ]
     by_account = {w["account"]: w for w in listed}
     check(
         "alice sees both allocations as slurmrestd workspaces",
@@ -214,7 +220,11 @@ def through_waldur(waldur: Waldur) -> None:
         output.text[:200],
     )
 
-    bob_list = {w["account"] for w in waldur.call("bob", "GET", "/hpc-workspaces/").json()}
+    bob_list = {
+        w["account"]
+        for w in waldur.call("bob", "GET", "/hpc-workspaces/").json()
+        if w["offering_name"] == "Cluster via slurmrestd"
+    }
     check("bob sees Climate only", bob_list == {"alloc_climate"}, str(bob_list))
     mallory = waldur.call("mallory", "GET", "/hpc-workspaces/").json()
     check("mallory (no project) sees no workspace", mallory == [], str(mallory))

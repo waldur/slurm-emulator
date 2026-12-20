@@ -1,0 +1,100 @@
+# Open OnDemand with the Waldur bridge, on the same emulated site as
+# ../slurmrestd-direct. An overlay: up.sh runs
+#
+#   docker compose -f ../slurmrestd-direct/docker-compose.yml -f docker-compose.yml
+#
+# so paths below are relative to ../slurmrestd-direct (the project directory).
+#
+#   Waldur ── token exchanged for aud=waldur-ood-bridge ──► ood (Apache:
+#      │       /pun/sys/waldur-bridge: bearer only, iss+aud pinned)
+#      │                                   │ PUN as the user (nginx + Passenger)
+#      │                                   ▼
+#      │                       waldur-bridge app ── ssh <user>@slurm ──► slurm
+#      │                                   │ (submit_host, Slurm CLI --json)  :2222
+#      │                                   └── /home (shared with the cluster)
+#      └── slurmrestd gateway (unchanged; the same cluster, the other path)
+#
+# The emulated cluster gains its login node (SSH plane), job execution and
+# /home shared with OnDemand, so job output is a real file the bridge reads.
+
+volumes:
+  homes:
+
+services:
+  slurm:
+    environment:
+      SLURM_EMULATOR_ENABLE_SSH: "1"
+      SLURM_EMULATOR_FS_ROOT: "/"
+      SLURM_EMULATOR_JOB_EXECUTE: "1"
+      SLURM_EMULATOR_ACCOUNTING_ENFORCE: "associations"
+    volumes:
+      - homes:/home
+
+  ood:
+    build:
+      context: ../ood-bridge
+      dockerfile: ood/Dockerfile
+    image: ood-bridge:poc
+    hostname: ood
+    networks: [site, edge]
+    environment:
+      OOD_PORT: "${OOD_PORT:-8090}"
+      KC_PORT: "${KC_PORT:-8080}"
+      OOD_CLIENT_SECRET: "${OOD_CLIENT_SECRET:-ondemand-poc-secret}"
+    volumes:
+      - homes:/home
+    ports:
+      # Apache listens on the published port itself, so the OIDC redirect URI
+      # it builds (localhost:OOD_PORT/oidc) is the one the browser uses.
+      - "127.0.0.1:${OOD_PORT:-8090}:${OOD_PORT:-8090}"
+    depends_on:
+      slurm:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -so /dev/null -w '%{http_code}' http://localhost:$${OOD_PORT}/public/ | grep -qv 000"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  # One-shot: OnDemand's own client (browser sign-in) and the bridge's
+  # audience -- a client plus an optional client scope whose mapper puts
+  # aud=waldur-ood-bridge in tokens Waldur exchanges for it.
+  keycloak-setup-ood:
+    image: quay.io/keycloak/keycloak:26.7.5
+    restart: "no"
+    networks: [edge]
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    environment:
+      OOD_PORT: "${OOD_PORT:-8090}"
+      OOD_CLIENT_SECRET: "${OOD_CLIENT_SECRET:-ondemand-poc-secret}"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        kc=/opt/keycloak/bin/kcadm.sh
+        $$kc config credentials --server http://keycloak:8080/auth/ --realm master --user admin --password admin2
+        $$kc create clients -r kcrealm -s clientId=ondemand -s enabled=true -s publicClient=false \
+          -s secret=$$OOD_CLIENT_SECRET -s standardFlowEnabled=true -s directAccessGrantsEnabled=false \
+          -s "redirectUris=[\"http://localhost:$$OOD_PORT/oidc\"]" || echo "client ondemand exists"
+        aud=waldur-ood-bridge
+        $$kc create clients -r kcrealm -s clientId=$$aud -s enabled=true -s publicClient=false \
+          -s standardFlowEnabled=false -s directAccessGrantsEnabled=false || echo "client $$aud exists"
+        sid=
+        for row in $$($$kc get client-scopes -r kcrealm --fields id,name --format csv --noquotes); do
+          if [ "$${row#*,}" = "$$aud" ]; then sid="$${row%%,*}"; fi
+        done
+        if [ -z "$$sid" ]; then
+          sid=$$($$kc create client-scopes -r kcrealm -i -s name=$$aud -s protocol=openid-connect \
+            -s 'attributes."include.in.token.scope"=false')
+          $$kc create client-scopes/$$sid/protocol-mappers/models -r kcrealm \
+            -s name=$$aud-audience -s protocol=openid-connect -s protocolMapper=oidc-audience-mapper \
+            -s "config.\"included.client.audience\"=$$aud" \
+            -s 'config."access.token.claim"=true' -s 'config."id.token.claim"=false'
+        fi
+        id=$$($$kc get clients -r kcrealm -q clientId=waldur --fields id --format csv --noquotes)
+        $$kc update clients/$$id/optional-client-scopes/$$sid -r kcrealm
