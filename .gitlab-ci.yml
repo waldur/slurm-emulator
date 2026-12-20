@@ -56,6 +56,11 @@ Run tests v3.13:
   extends: .test-base
   image: registry.hpc.ut.ee/mirror/library/python:3.13-bullseye
 
+Run tests v3.14:
+  # The Docker image's Python. No bullseye build of 3.14 exists.
+  extends: .test-base
+  image: registry.hpc.ut.ee/mirror/library/python:3.14-trixie
+
 Run tests as Slurm version:
   # The emulator can be launched as any tracked Slurm release
   # (SLURM_EMULATOR_SLURM_VERSION, docs/slurm-parity.md); the default job
