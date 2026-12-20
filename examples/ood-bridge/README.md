@@ -83,10 +83,11 @@ uv run ../slurm-emulator/examples/ood-bridge/verify.py \
   --waldur-url http://localhost:20300 --kc-port 20306 --ood-port 20308
 ```
 
-OOD 4.2.6 runs from the RPMs on Rocky 9, with Apache in the foreground. The
+OOD 4.2.6 runs from the RPMs on Rocky 9 (OOD has no EL10 build for arm64),
+the bridge on AppStream's Python 3.14, and Apache in the foreground. The
 emulated cluster gains its login node (the SSH plane on port 2222, which takes
 the connecting user's name), job execution, and a `/home` shared with OOD, so
-job output is a real file. `verify.py` runs 31 checks:
+job output is a real file. `verify.py` runs 34 checks:
 
 | Through Waldur | At OOD's edge |
 |---|---|
@@ -95,14 +96,16 @@ job output is a real file. `verify.py` runs 31 checks:
 | a job that really runs; its output read back from the file | the bridge runs as the token's user, with their Slurm accounts |
 | the home directory lists and shows the output file | alice's token cannot list bob's home; uploading into `/etc` is refused |
 | bob cannot cancel alice's job or list her home | upload into her own home, and read it back |
+| | devices, FIFOs, negative sizes and comma-smuggled variables are refused |
 | Genomics does not show Climate's job; mallory sees nothing | browser sign-in to OOD still works, and its cookie does not open the bridge |
 
 ## What a site has to do
 
 1. Install the app: copy `bridge/` to `/var/www/ood/apps/sys/waldur-bridge`
    and run `nginx_stage app -u <any user> -r /sys/waldur-bridge -i /pun -N`
-   once, so PUNs know it. It needs Python 3 and PyYAML, which RHEL 9 OOD hosts
-   have, and nothing else.
+   once, so PUNs know it. It needs Python and PyYAML and nothing else: `bin/python` picks
+   AppStream's `python3.14` (`dnf install python3.14 python3.14-pyyaml`), else
+   `python3.12`, else the system `python3`.
 2. Add the two locations and the two `oidc_settings`. Trust Waldur's issuer
    (in this PoC the same realm), or exchange its tokens into the site's realm.
 3. Agree on the audience (`waldur-ood-bridge`) and register it in Waldur:

@@ -62,7 +62,7 @@ services:
   # audience -- a client plus an optional client scope whose mapper puts
   # aud=waldur-ood-bridge in tokens Waldur exchanges for it.
   keycloak-setup-ood:
-    image: quay.io/keycloak/keycloak:26.7.5
+    image: quay.io/keycloak/keycloak:26.8.3
     restart: "no"
     networks: [edge]
     depends_on:

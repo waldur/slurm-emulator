@@ -1,12 +1,15 @@
 # Open OnDemand 4.2 as a site runs it (RPM install on Rocky 9), with the
 # Waldur bridge installed as a system app. Apache runs in the foreground;
 # per-user nginx (PUNs) are started by nginx_stage through sudo, as on a VM.
+# Rocky 9 (supported to 2032), not 10: OnDemand 4.2 publishes no EL10 build
+# for aarch64. The bridge runs on AppStream's Python 3.14 (bin/python), not
+# EL9's system python3, which is 3.9 and past upstream end of life.
 FROM rockylinux/rockylinux:9 AS base
 RUN dnf -y install epel-release dnf-plugins-core \
  && dnf config-manager --set-enabled crb \
  && dnf -y module enable ruby:3.3 nodejs:22 \
  && dnf -y install https://yum.osc.edu/ondemand/4.2/ondemand-release-web-4.2-1.el9.noarch.rpm \
- && dnf -y install ondemand mod_auth_openidc openssh-clients python3-pyyaml procps-ng \
+ && dnf -y install ondemand mod_auth_openidc openssh-clients python3.14 python3.14-pyyaml procps-ng \
  && dnf clean all
 
 # Cluster logins (a real site gets them from LDAP/sssd). uids >= 1000:

@@ -1,6 +1,6 @@
 # /// script
-# requires-python = ">=3.10"
-# dependencies = ["requests>=2.31"]
+# requires-python = ">=3.12"
+# dependencies = ["requests>=2.34"]
 # ///
 """End-to-end check of Waldur's restricted HPC workspace on slurmrestd.
 
@@ -334,6 +334,12 @@ def at_the_edge(kc_port: int, gateway_port: int, password: str, secret: str) -> 
     check("slurmdbd writes are not served", r.status_code == 403, r.text[:200])
     r = gw("GET", f"/slurmdb/{V}/associations/", alice, params={"user": "bob"})
     check("another user's associations are not served", r.status_code == 403, r.text[:200])
+    r = gw("GET", f"/slurmdb/{V}/associations/?user=bob&user=alice", alice)
+    check(
+        "a repeated user= cannot smuggle another user's associations",
+        r.status_code == 400,
+        r.text[:200],
+    )
     r = gw("GET", f"/slurmdb/{V}/associations/", alice, params={"user": "alice"})
     check("own associations are served", r.ok, r.text[:200])
     r = gw("GET", f"/slurm/{V}/ping/", "not-a-jwt")

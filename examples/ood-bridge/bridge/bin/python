@@ -1,4 +1,9 @@
 #!/bin/sh
 # OnDemand runs an app's own bin/python when it has one
-# (/opt/ood/nginx_stage/bin/python); RHEL 9 has python3 only.
-exec /usr/bin/python3 "$@"
+# (/opt/ood/nginx_stage/bin/python). Use a supported interpreter rather than
+# the OS python3 (3.9 on EL9): AppStream's 3.14 if installed, else 3.12.
+for py in /usr/bin/python3.14 /usr/bin/python3.12 /usr/bin/python3; do
+  [ -x "$py" ] && exec "$py" "$@"
+done
+echo "waldur-bridge: no python3 found" >&2
+exit 127

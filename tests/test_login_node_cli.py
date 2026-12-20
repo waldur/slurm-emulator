@@ -92,6 +92,34 @@ class TestSbatch:
         assert code == 1
         assert err.startswith("sbatch: unrecognized option '--frobnicate'\n")
 
+    def test_common_options_the_emulator_does_not_model_are_accepted(self, emu):
+        # slurm://src/common/slurm_opt.c#common_options
+        script = "#!/bin/sh\n#SBATCH --mail-type=END --mem-per-cpu=1G -w node001\nhostname\n"
+        out, err, code = server._sbatch(emu, "alice", ["--parsable", "--signal=B:USR1@60"], stdin=script)
+        assert (err, code) == ("", 0)
+        assert out.strip().isdigit()
+
+    def test_unambiguous_prefix_and_clustered_flags(self, emu):
+        # getopt_long: --part is --partition; -HQ is -H -Q.
+        out, err, code = server._sbatch(emu, "alice", ["--part=batch", "-HQ", "--parsable", "job.sh"])
+        assert (err, code) == ("", 0)
+        assert _job(out.strip()).partition == "batch"
+
+    def test_ambiguous_prefix(self, emu):
+        _, err, code = server._sbatch(emu, "alice", ["--no=1", "job.sh"])
+        assert code == 1
+        assert err.startswith("sbatch: option '--no=1' is ambiguous\n")
+
+    def test_unclosed_quote_in_a_directive_runs_to_the_end_of_the_line(self, emu):
+        script = '#!/bin/sh\n#SBATCH --job-name="unclosed\nhostname\n'
+        out, err, code = server._sbatch(emu, "alice", ["--parsable"], stdin=script)
+        assert (err, code) == ("", 0)
+
+    def test_script_outside_the_cluster_filesystem_is_not_read(self, emu):
+        out, err, code = server._sbatch(emu, "alice", ["../../../../../../etc/hostname"])
+        assert (out, code) == ("", 1)
+        assert err.startswith("sbatch: error: Unable to open file")
+
     def test_request_no_node_can_hold_is_refused(self, emu):
         _, err, code = server._sbatch(emu, "alice", ["-N", "999", "job.sh"])
         assert code == 1

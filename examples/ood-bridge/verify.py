@@ -1,6 +1,6 @@
 # /// script
-# requires-python = ">=3.10"
-# dependencies = ["requests>=2.31"]
+# requires-python = ">=3.12"
+# dependencies = ["requests>=2.34"]
 # ///
 """End-to-end check of Waldur's HPC workspace through Open OnDemand.
 
@@ -298,6 +298,29 @@ def at_the_edge(kc_port: int, ood_port: int, password: str, secret: str) -> None
         "upload into /etc is refused by Unix permissions (403)",
         etc.status_code == 403,
         str(etc.status_code),
+    )
+    for name, params in (
+        ("a device file (/dev/zero, read without end)", {"path": "/dev/zero"}),
+        ("a negative size (read the whole file)", {"path": "/home/alice/input.dat", "size": "-1"}),
+    ):
+        r = get(f"{bridge}/filesystem/{SYSTEM}/ops/view", alice, params=params)
+        check(f"view refuses {name} (400)", r.status_code == 400, f"{r.status_code} {r.text[:120]}")
+    r = requests.post(
+        f"{bridge}/compute/{SYSTEM}/jobs",
+        headers={"Authorization": f"Bearer {alice}"},
+        json={
+            "job": {
+                "script": "#!/bin/sh\ntrue\n",
+                "account": "alloc_climate",
+                "env": {"A": "x,B=y"},
+            }
+        },
+        timeout=30,
+    )
+    check(
+        "a comma in an exported variable is refused (400)",
+        r.status_code == 400,
+        f"{r.status_code} {r.text[:120]}",
     )
 
     # Browser sign-in to OnDemand: cookie session, OnDemand's own client.

@@ -64,7 +64,7 @@ services:
       retries: 20
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.7.5
+    image: quay.io/keycloak/keycloak:26.8.3
     env_file: ../firecrest/ui/keycloak/keycloak.env
     networks: [edge]
     environment:
@@ -86,7 +86,7 @@ services:
   # and an optional client scope whose mapper puts aud=slurmrestd in the
   # exchanged token. A sign-in token (aud=account) is refused by the gateway.
   keycloak-setup:
-    image: quay.io/keycloak/keycloak:26.7.5
+    image: quay.io/keycloak/keycloak:26.8.3
     restart: "no"
     networks: [edge]
     depends_on:

@@ -466,7 +466,7 @@ options (`slurm://src/common/slurm_opt.c#common_options`), and submits through
 `emulator/core/submission.py#submit_batch`, the path REST submit also takes. `squeue --json` and
 `scontrol --json show job|partition|nodes|reservation` print slurmrestd's shapes, as Slurm ≥ 22.05
 does. `examples/ood-bridge/` puts Waldur's HPC workspace on a real Open OnDemand through an
-OOD system app that drives this CLI as the signed-in user (`verify.py`, 31 checks).
+OOD system app that drives this CLI as the signed-in user (`verify.py`, 34 checks).
 
 ### Running FireCREST v2 against the emulator
 The emulator can stand in for a real cluster for eth-cscs/firecrest-v2 (scheduler

@@ -31,7 +31,7 @@ Scheduler data comes from the Slurm CLI's JSON output (``squeue --json``,
 ``scontrol --json show ...``, Slurm >= 22.05), which has slurmrestd's
 shapes; it is mapped the way Waldur maps slurmrestd's.
 
-Standard library only (Python >= 3.9, as on RHEL 9) plus PyYAML, which
+Standard library only (Python >= 3.9; bin/python prefers EL9 AppStream's 3.14) plus PyYAML, which
 OOD hosts have for clusters.d.
 """
 
@@ -58,6 +58,7 @@ import yaml
 CLUSTERS_D = Path(os.environ.get("OOD_CLUSTERS", "/etc/ood/config/clusters.d"))
 COMMAND_TIMEOUT = int(os.environ.get("WALDUR_BRIDGE_COMMAND_TIMEOUT", "30"))
 MAX_VIEW_BYTES = int(os.environ.get("WALDUR_BRIDGE_MAX_VIEW_BYTES", str(1024 * 1024)))
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 MAX_UPLOAD_BYTES = int(os.environ.get("WALDUR_BRIDGE_MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
 ENDED_STATES = {
     "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "NODE_FAIL", "PREEMPTED",
@@ -379,6 +380,10 @@ def submit_job(name, _params, body):
     if job.get("memoryPerNode"):
         argv.append(f"--mem={int(job['memoryPerNode'])}M")
     env = job.get("env") or {}
+    for key, value in env.items():
+        # sbatch splits --export on commas: "A=x,B=y" in a value would set B.
+        if not ENV_NAME.fullmatch(str(key)) or "," in str(value):
+            raise BridgeError(400, f"Environment variable {key!r} cannot be exported.")
     if env:
         argv.append("--export=" + ",".join(["ALL", *(f"{k}={v}" for k, v in env.items())]))
     # The script travels on stdin, as ood_core's Slurm adapter sends it.
@@ -412,6 +417,30 @@ def _path(value: str | None) -> Path:
     return path
 
 
+def _int(params: dict, key: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(params.get(key) or default)
+    except ValueError as e:
+        raise BridgeError(400, f"{key} must be a number.") from e
+    if not low <= value <= high:
+        raise BridgeError(400, f"{key} must be between {low} and {high}.")
+    return value
+
+
+def _open_regular(path: Path):
+    """The file for reading, refused unless it is a regular one.
+
+    O_NONBLOCK: opening a FIFO must not hang the user's PUN; a device such
+    as /dev/zero would otherwise be read without end.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise BridgeError(400, f"{path} is not a regular file.")
+    return os.fdopen(fd, "rb"), st.st_size
+
+
 def _fs_errors(fn):
     def wrapper(*args):
         try:
@@ -422,6 +451,8 @@ def _fs_errors(fn):
             raise BridgeError(403, f"{e.filename}: permission denied") from e
         except (IsADirectoryError, NotADirectoryError, UnicodeDecodeError) as e:
             raise BridgeError(400, str(e)) from e
+        except OSError as e:  # ELOOP (a symlink refused), ENXIO (a FIFO), ...
+            raise BridgeError(400, f"{e.filename}: {e.strerror}") from e
 
     return wrapper
 
@@ -468,9 +499,10 @@ def _name_of(lookup, ident):
 @_fs_errors
 def view(_name, params, _body):
     path = _path(params.get("path"))
-    size = min(int(params.get("size") or MAX_VIEW_BYTES), MAX_VIEW_BYTES)
-    offset = int(params.get("offset") or 0)
-    with path.open("rb") as f:
+    size = _int(params, "size", MAX_VIEW_BYTES, 1, MAX_VIEW_BYTES)
+    offset = _int(params, "offset", 0, 0, 2**62)
+    f, _ = _open_regular(path)
+    with f:
         f.seek(offset)
         data = f.read(size)
     if b"\0" in data:
@@ -481,11 +513,11 @@ def view(_name, params, _body):
 @_fs_errors
 def tail(_name, params, _body):
     path = _path(params.get("path"))
-    lines = max(1, min(int(params.get("lines") or 100), 5000))
-    size = path.stat().st_size
-    with path.open("rb") as f:
+    lines = _int(params, "lines", 100, 1, 5000)
+    f, size = _open_regular(path)
+    with f:
         f.seek(max(0, size - MAX_VIEW_BYTES))
-        chunk = f.read()
+        chunk = f.read(MAX_VIEW_BYTES)
     kept = chunk.splitlines(keepends=True)[-lines:]
     content = b"".join(kept).decode("utf-8", errors="replace")
     return 200, {
@@ -521,7 +553,14 @@ def upload(_name, params, body_raw):
     if name in ("", ".", ".."):
         raise BridgeError(400, "Bad file name.")
     target = directory / name
-    target.write_bytes(part.get_payload(decode=True) or b"")
+    # O_NOFOLLOW: a symlink named like the upload must not carry the write
+    # outside the allowlist; O_NONBLOCK: nor may a FIFO hang it.
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+    with os.fdopen(fd, "wb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise BridgeError(400, f"{target} is not a regular file.")
+        f.truncate(0)
+        f.write(part.get_payload(decode=True) or b"")
     return 201, None
 
 
@@ -545,7 +584,7 @@ ROUTES = [
     ("GET", rf"/filesystem/{SYSTEM}/ops/tail", tail),
     ("POST", rf"/filesystem/{SYSTEM}/ops/upload", upload),
 ]
-COMPILED = [(m, re.compile(p + "$"), fn) for m, p, fn in ROUTES]
+COMPILED = [(m, re.compile(p), fn) for m, p, fn in ROUTES]
 
 STATUS_TEXT = {
     200: "OK", 201: "Created", 204: "No Content", 400: "Bad Request", 403: "Forbidden",
@@ -578,19 +617,18 @@ def application(environ, start_response):
     started = time.monotonic()
     method = environ.get("REQUEST_METHOD", "GET")
     path = environ.get("PATH_INFO") or "/"
+    params = _params(environ)
     status, payload = 404, {"message": f"No route for {method} {path}"}
     try:
         allowed = False
         for route_method, pattern, handler in COMPILED:
-            match = pattern.match(path)
+            match = pattern.fullmatch(path)
             if not match:
                 continue
             allowed = True
             if route_method != method:
                 continue
-            status, payload = handler(
-                *match.groupdict().values(), _params(environ), _body(environ, handler)
-            )
+            status, payload = handler(*match.groupdict().values(), params, _body(environ, handler))
             break
         else:
             if allowed:
@@ -608,6 +646,10 @@ def application(environ, start_response):
                 "user": login(),
                 "method": method,
                 "path": path,
+                # What the call acted on: the file, the allocation, the new job.
+                "target": params.get("path"),
+                "account": params.get("account"),
+                "jobId": payload.get("jobId") if isinstance(payload, dict) else None,
                 "status": status,
                 "ms": int((time.monotonic() - started) * 1000),
             }

@@ -304,6 +304,42 @@ _SBATCH_OPTIONS: dict[str, tuple[str, Optional[str], bool]] = {
     "parsable": ("", None, False),
     "quiet": ("Q", None, False),
 }
+# Options a batch script commonly carries that the emulator does not model:
+# accepted and ignored (intentional deviation; real sbatch acts on them), so
+# ordinary scripts are not refused. Same table, same getopt rules.
+_SBATCH_IGNORED: dict[str, tuple[str, bool]] = {
+    "mail-type": ("", True),
+    "mail-user": ("", True),
+    "mem-per-cpu": ("", True),
+    "mem-per-gpu": ("", True),
+    "gpus-per-node": ("", True),
+    "gpus-per-task": ("", True),
+    "cpus-per-gpu": ("", True),
+    "nodelist": ("w", True),
+    "exclude": ("x", True),
+    "dependency": ("d", True),
+    "begin": ("b", True),
+    "signal": ("", True),
+    "comment": ("", True),
+    "licenses": ("L", True),
+    "wckey": ("", True),
+    "distribution": ("m", True),
+    "open-mode": ("", True),
+    "mincpus": ("", True),
+    "ntasks-per-core": ("", True),
+    "ntasks-per-socket": ("", True),
+    "threads-per-core": ("", True),
+    "hint": ("", True),
+    "nice": ("", True),
+    "requeue": ("", False),
+    "no-requeue": ("", False),
+    "oversubscribe": ("s", False),
+    "overcommit": ("O", False),
+    "wait": ("W", False),
+    "verbose": ("v", False),
+}
+for _name, (_short, _takes) in _SBATCH_IGNORED.items():
+    _SBATCH_OPTIONS[_name] = (_short, None, _takes)
 _SBATCH_SHORT = {short: long for long, (short, _, _) in _SBATCH_OPTIONS.items() if short}
 
 
@@ -319,6 +355,7 @@ def _sbatch_options(args: list[str]) -> tuple[dict[str, Any], list[str]]:
     own arguments (slurm://src/sbatch/opt.c#process_options_first_pass).
     """
     options: dict[str, Any] = {}
+    args = list(args)
     i = 0
     while i < len(args):
         arg = args[i]
@@ -328,13 +365,19 @@ def _sbatch_options(args: list[str]) -> tuple[dict[str, Any], list[str]]:
             return options, args[i:]
         if arg.startswith("--"):
             name, eq, value = arg[2:].partition("=")
+            name = _long_option(name, arg)
         else:
             name, value = _SBATCH_SHORT.get(arg[1], ""), arg[2:]
             eq = "=" if value else ""
             if not name:
                 raise _SbatchUsageError(f"sbatch: invalid option -- '{arg[1]}'")
-        if name not in _SBATCH_OPTIONS:
-            raise _SbatchUsageError(f"sbatch: unrecognized option '{arg}'")
+            if value and not _SBATCH_OPTIONS[name][2]:
+                # Clustered flags: -Hv is -H -v.
+                args.insert(i + 1, f"-{value}")
+                value, eq = "", ""
+        if name == "array":
+            message = "sbatch: error: job arrays are not emulated"
+            raise _SbatchUsageError(message)
         takes_value = _SBATCH_OPTIONS[name][2]
         if takes_value and not eq:
             if i + 1 >= len(args):
@@ -344,6 +387,18 @@ def _sbatch_options(args: list[str]) -> tuple[dict[str, Any], list[str]]:
         options[name] = value if takes_value else True
         i += 1
     return options, []
+
+
+def _long_option(name: str, arg: str) -> str:
+    """getopt_long: an exact name, or an unambiguous prefix of one."""
+    if name in _SBATCH_OPTIONS or name == "array":
+        return name
+    matches = [option for option in _SBATCH_OPTIONS if option.startswith(name)]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise _SbatchUsageError(f"sbatch: option '{arg}' is ambiguous")
+    raise _SbatchUsageError(f"sbatch: unrecognized option '{arg}'")
 
 
 def _script_directives(script: str) -> list[str]:
@@ -360,7 +415,10 @@ def _script_directives(script: str) -> list[str]:
         for magic in ("#SBATCH", "#SLURM"):
             if stripped.startswith(magic):
                 body = stripped[len(magic) :].split(" #", 1)[0]
-                tokens.extend(shlex.split(body, comments=False))
+                try:
+                    tokens.extend(shlex.split(body, comments=False))
+                except ValueError:  # an unclosed quote runs to the end of the line
+                    tokens.extend(body.split())
                 break
         else:
             if stripped.startswith("#"):
@@ -379,12 +437,19 @@ def _mem_mb(value: str) -> int:
 
 
 def _sbatch_script(user: str, path: str) -> Optional[str]:
-    """The script at ``path`` on the cluster (relative to the login's home)."""
-    file = _fs_root() / path.lstrip("/") if path.startswith("/") else _user_home(user) / path
-    try:
-        return file.read_text()
-    except (OSError, UnicodeDecodeError):
+    """The script at ``path`` on the cluster (relative to the login's home).
+
+    sbatch runs as the login, so it reads the file with the login's
+    permissions: the read goes through the same run-as shell as every
+    filesystem command, never the server's own (often root) identity, and
+    stays inside the emulated filesystem.
+    """
+    root = _fs_root().resolve()
+    file = (root / path.lstrip("/") if path.startswith("/") else _user_home(user) / path).resolve()
+    if not file.is_relative_to(root):
         return None
+    out, _, code = _run_shell(user, f"cat -- {shlex.quote(str(file))}")
+    return out if code == 0 else None
 
 
 def sbatch_script_operand(args: list[str]) -> Optional[str]:

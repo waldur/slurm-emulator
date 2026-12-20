@@ -25,6 +25,7 @@ TLS terminates here (or in a proxy in front); the local stack uses plain HTTP.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -46,25 +47,31 @@ API_VERSION = os.environ.get("API_VERSION", "v0.0.45")
 MAX_BODY = int(os.environ.get("MAX_BODY_BYTES", "65536"))
 RATE_PER_MINUTE = int(os.environ.get("RATE_PER_MINUTE", "120"))
 PRIVILEGED = frozenset(
-    u.strip() for u in os.environ.get("PRIVILEGED_USERS", "root,slurm").split(",")
+    u.strip().casefold() for u in os.environ.get("PRIVILEGED_USERS", "root,slurm").split(",")
 )
+# Claims slurmrestd takes the user from before USER_CLAIM (its userclaimfield):
+# slurm://src/plugins/auth/jwt/auth_jwt.c#"sun" (sun, then username, then userclaimfield)
+SLURM_USER_CLAIMS = ("sun", "username")
+# An unknown key id refetches the JWKS at most this often, so random kids
+# cannot turn the gateway into a load generator against the IdP.
+JWKS_MIN_REFETCH_SECONDS = 30
 # Fields of job_desc_msg_t that name who the job runs as.
 IDENTITY_FIELDS = ("user_name", "user_id", "group_id", "uid", "gid")
 
 V = re.escape(API_VERSION)
 ROUTES = [
-    ("GET", re.compile(rf"^/slurm/{V}/(ping|partitions|nodes|reservations|jobs)/$")),
-    ("GET", re.compile(rf"^/slurm/{V}/job/\d+$")),
-    ("DELETE", re.compile(rf"^/slurm/{V}/job/\d+$")),
-    ("POST", re.compile(rf"^/slurm/{V}/job/submit$")),
-    ("GET", re.compile(rf"^/slurmdb/{V}/jobs/$")),
-    ("GET", re.compile(rf"^/slurmdb/{V}/job/\d+$")),
-    ("GET", re.compile(rf"^/slurmdb/{V}/associations/$")),
+    ("GET", re.compile(rf"/slurm/{V}/(ping|partitions|nodes|reservations|jobs)/")),
+    ("GET", re.compile(rf"/slurm/{V}/job/\d+")),
+    ("DELETE", re.compile(rf"/slurm/{V}/job/\d+")),
+    ("POST", re.compile(rf"/slurm/{V}/job/submit")),
+    ("GET", re.compile(rf"/slurmdb/{V}/jobs/")),
+    ("GET", re.compile(rf"/slurmdb/{V}/job/\d+")),
+    ("GET", re.compile(rf"/slurmdb/{V}/associations/")),
 ]
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 audit = logging.getLogger("gateway.audit")
-jwks = jwt.PyJWKClient(JWKS_URL, cache_keys=True, lifespan=300)
+jwks = jwt.PyJWKClient(JWKS_URL, cache_jwk_set=False)
 upstream = httpx.AsyncClient(base_url=UPSTREAM, timeout=30)
 app = FastAPI(title="slurmrestd site gateway", docs_url=None, redoc_url=None)
 
@@ -107,12 +114,35 @@ def bearer(request: Request) -> str:
     return request.headers.get("x-slurm-user-token", "").strip()
 
 
+class SigningKeys:
+    """The IdP's keys by id; an unknown id refetches them, but not too often."""
+
+    def __init__(self):
+        self.keys: dict[str, jwt.PyJWK] = {}
+        self.fetched = float("-inf")
+        self.lock = threading.Lock()
+
+    def get(self, kid: str) -> jwt.PyJWK:
+        with self.lock:
+            stale = time.monotonic() - self.fetched > JWKS_MIN_REFETCH_SECONDS
+            if kid not in self.keys and stale:
+                self.fetched = time.monotonic()
+                self.keys = {k.key_id: k for k in jwks.get_jwk_set().keys if k.key_id}
+            key = self.keys.get(kid)
+        if key is None:
+            raise RefusedError(401, "token refused: unknown signing key")
+        return key
+
+
+signing_keys = SigningKeys()
+
+
 def verify(token: str) -> str:
-    """The user a token names, once it is ours to accept."""
+    """The user a token names, once it is ours to accept (blocking: run in a thread)."""
     if not token:
         raise RefusedError(401, "no token")
     try:
-        key = jwks.get_signing_key_from_jwt(token)
+        key = signing_keys.get(jwt.get_unverified_header(token).get("kid") or "")
         claims = jwt.decode(
             token,
             key.key,
@@ -126,17 +156,40 @@ def verify(token: str) -> str:
     user = str(claims.get(USER_CLAIM) or "")
     if not user:
         raise RefusedError(401, f"token has no {USER_CLAIM}")
-    if user in PRIVILEGED:
+    # slurmrestd would take sun or username over USER_CLAIM: a token where
+    # they name someone else is one the gateway and slurmrestd read differently.
+    for claim in SLURM_USER_CLAIMS:
+        if claim in claims and claims[claim] != user:
+            raise RefusedError(403, f"token's {claim} is not its {USER_CLAIM}")
+    if user.strip().casefold() in PRIVILEGED:
         raise RefusedError(403, f"privileged user {user} is not served")
     return user
 
 
-def check_route(method: str, path: str, query: dict, user: str) -> None:
-    if not any(m == method and rx.match(path) for m, rx in ROUTES):
+def check_route(method: str, path: str, query, user: str) -> None:
+    # fullmatch: "$" would also match before a trailing newline (%0A).
+    if not any(m == method and rx.fullmatch(path) for m, rx in ROUTES):
         raise RefusedError(403, "operation not allowed")
+    # slurmrestd reads a repeated key as a list, the checks below one value.
+    repeated = sorted({k for k in query if len(query.getlist(k)) > 1})
+    if repeated:
+        raise RefusedError(400, f"repeated query parameter: {', '.join(repeated)}")
     if path.endswith("/associations/") and query.get("user") != user:
         # A user may look up their own associations only.
         raise RefusedError(403, "associations of another user")
+
+
+async def read_body(request: Request) -> bytes:
+    """The body, refused as soon as it is larger than MAX_BODY (never buffered whole)."""
+    declared = request.headers.get("content-length")
+    if declared and (not declared.isdigit() or int(declared) > MAX_BODY):
+        raise RefusedError(413, "body too large")
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY:
+            raise RefusedError(413, "body too large")
+    return bytes(body)
 
 
 def check_submit(body: bytes) -> None:
@@ -160,14 +213,12 @@ async def healthz():
 
 async def admit(request: Request, path: str, record: dict) -> tuple[str, bytes]:
     """The caller's user and request body, once every check has passed."""
-    user = verify(bearer(request))
+    user = await asyncio.to_thread(verify, bearer(request))
     record["user"] = user
-    check_route(request.method, path, dict(request.query_params), user)
+    check_route(request.method, path, request.query_params, user)
     if not limiter.allow(user):
         raise RefusedError(429, "rate limited")
-    body = await request.body()
-    if len(body) > MAX_BODY:
-        raise RefusedError(413, "body too large")
+    body = await read_body(request)
     if request.method == "POST":
         check_submit(body)
     return user, body

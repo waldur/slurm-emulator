@@ -1,5 +1,5 @@
-FROM python:3.12-slim
-RUN pip install --no-cache-dir "fastapi==0.115.*" "uvicorn==0.32.*" "httpx==0.27.*" "pyjwt[crypto]==2.10.*"
+FROM python:3.14-slim
+RUN pip install --no-cache-dir "fastapi==0.168.*" "uvicorn==0.58.*" "httpx==0.29.*" "pyjwt[crypto]==2.15.*"
 WORKDIR /app
 COPY gateway.py .
 USER nobody
