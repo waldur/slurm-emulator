@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, Request
 from starlette.concurrency import run_in_threadpool
 
 from emulator.api.slurmrestd import resv_parser
-from emulator.api.slurmrestd.auth import slurmrestd_auth
+from emulator.api.slurmrestd.auth import PROXY_USERS, slurmrestd_auth
 from emulator.api.slurmrestd.envelope import (
     ESLURM_INVALID_JOB_ID,
     ESLURM_RESERVATION_INVALID,
@@ -68,6 +68,7 @@ from emulator.core.reservations import (
     DURATION_INFINITE,
     ESLURM_NODES_BUSY,
     ESLURM_RESERVATION_ACCESS,
+    ESLURM_USER_ID_MISSING,
     ReservationDesc,
     ReservationDescError,
     ReservationError,
@@ -277,7 +278,23 @@ async def submit_job(
     script = body.get("script") or job_desc.get("script") or ""
 
     db = state.database
-    user = str(job_desc.get("user_name") or getattr(request.state, "slurm_user", "root") or "root")
+    requester = str(getattr(request.state, "slurm_user", "root") or "root")
+    user = str(job_desc.get("user_name") or requester)
+    if user != requester and requester not in PROXY_USERS:
+        # Only root or SlurmUser may submit for someone else: slurmctld
+        # refuses a requested uid other than the authenticated one
+        # (slurm://src/slurmctld/proc_req.c#_valid_id).
+        return _respond(
+            request,
+            state,
+            errors=[
+                slurm_error(
+                    strerror(ESLURM_USER_ID_MISSING),
+                    ESLURM_USER_ID_MISSING,
+                    "slurm_submit_batch_job()",
+                )
+            ],
+        )
     partition = job_desc.get("partition") or "compute"
     # Admission as in slurmctld: the USER_ID parser must resolve the user
     # (NSS mode, slurm://src/plugins/data_parser/v0.0.45/parsers.c#USER_ID@26.05+),

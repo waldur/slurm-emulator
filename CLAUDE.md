@@ -392,7 +392,11 @@ print('Current quarter:', te.get_current_quarter())
 - `/slurm/v0.0.45/...` - jobs (+ `POST /job/submit` = sbatch, `DELETE /job/{id}` = scancel),
   nodes, partitions, shares, ping, diag
 - Auth header required: `X-SLURM-USER-TOKEN` (any token accepted unless
-  `SLURM_EMULATOR_JWT_KEY` is set)
+  `SLURM_EMULATOR_JWT_KEY` (HS256, `scontrol token`) or `SLURM_EMULATOR_JWKS` (RS256 against a
+  JWKS file or URL, like `AuthAltParameters=jwks=`; `SLURM_EMULATOR_JWT_USER_CLAIM` =
+  `userclaimfield=`) is set). As in Slurm, issuer and audience are not checked, and a verified
+  token may name another user in `X-SLURM-USER-NAME` (or `user_name` on submit) only if it is
+  root's or SlurmUser's. `examples/slurmrestd-direct/` puts an audience-checking gateway in front
 
 ### Job lifecycle (submitted jobs)
 Jobs created via `POST /slurm/v0.0.45/job/submit` (or `sbatch` over SSH) advance

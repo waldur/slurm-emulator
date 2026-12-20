@@ -317,8 +317,15 @@ with slurmrestd's plain-text errors and exit statuses.
 Requests need an `X-SLURM-USER-TOKEN` header (or `Authorization:
 Bearer`); `X-SLURM-USER-NAME` optionally names the user. By default
 any non-empty token is accepted. Set `SLURM_EMULATOR_JWT_KEY` to
-enforce real HS256 verification. Mint tokens via the control API
-(`scontrol token` stand-in):
+enforce real HS256 verification, and/or `SLURM_EMULATOR_JWKS` (a JWKS
+file, or an `http(s)://` URL such as Keycloak's `.../certs`) to verify
+RS256 tokens from an identity provider, as `AuthAltParameters=jwks=`
+does; `SLURM_EMULATOR_JWT_USER_CLAIM` is `userclaimfield=` (e.g.
+`preferred_username`). As in Slurm, neither issuer nor audience is
+checked, and only root's or SlurmUser's token may name another user in
+`X-SLURM-USER-NAME` or in a submitted job's `user_name`. See
+`examples/slurmrestd-direct/` for a gateway that adds those checks.
+Mint HS256 tokens via the control API (`scontrol token` stand-in):
 
 ```bash
 curl -X POST http://localhost:8080/api/token \

@@ -1,0 +1,148 @@
+# Waldur's restricted HPC workspace straight on slurmrestd -- no FirecREST.
+#
+#   Waldur (public-facing; mastermind run natively by the dev stack)
+#      │  browser OIDC login ───────────────────────► keycloak (realm kcrealm)
+#      │  user's token, exchanged for aud=slurmrestd
+#      ▼
+#   gateway  (the site's edge: iss/aud/exp, route allowlist, user from token,
+#      │      rate limit, audit log)        ── only service Waldur can reach
+#      ▼  internal network only
+#   slurm    (emulator slurmrestd: RS256 against the realm's JWKS, like
+#             AuthAltParameters=jwks=,userclaimfield=preferred_username)
+#
+# slurmrestd publishes no port: as on a real site it is reachable only from
+# the gateway. The HS256 key (SLURM_EMULATOR_JWT_KEY) stands in for the site's
+# own jwt_key -- what `scontrol token` signs with for admins and the site
+# agent; up.sh uses it from inside the container to seed accounts.
+#
+# Ports come from the environment so the stack fits a shared machine's port
+# block; up.sh sets them.
+
+name: slurmrestd-direct
+
+volumes:
+  slurm_state:
+
+networks:
+  site:
+    internal: true
+  edge:
+
+services:
+  slurm:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: slurm-emulator:slurmrestd-direct
+    hostname: slurm
+    networks: [site, edge]
+    environment:
+      SLURM_EMULATOR_CLUSTER_NAME: "hpc-demo"
+      SLURM_EMULATOR_JWKS: "http://keycloak:8080/auth/realms/kcrealm/protocol/openid-connect/certs"
+      SLURM_EMULATOR_JWT_USER_CLAIM: "preferred_username"
+      SLURM_EMULATOR_JWT_KEY: "${SITE_JWT_KEY:-site-admin-key-change-me}"
+      SLURM_EMULATOR_JOB_CLOCK: "wall"
+      SLURM_EMULATOR_TIME_FOLLOW_WALL: "1"
+      SLURM_EMULATOR_JOB_RUN_DELAY: "5"
+      SLURM_EMULATOR_JOB_RUN_DURATION: "40"
+      SLURM_EMULATOR_STATE_FILE: "/state/db.json"
+      SLURM_EMULATOR_TIME_FILE: "/state/time.json"
+      SLURM_EMULATOR_PARTITIONS: "debug:1-4,batch:5-36,gpu:37-40"
+      SLURM_EMULATOR_NODE_STATES: "node012=DRAIN:Bad DIMM;node030=DOWN:Not responding"
+      SLURM_EMULATOR_BACKGROUND_LOAD: "batch=0.4,gpu=0.6"
+      SLURM_EMULATOR_RESERVATIONS: "maint-q1:ALL:+72h:12h:MAINT:users=root"
+    volumes:
+      - slurm_state:/state
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      # A ping with an admin token signed by the site key (scontrol token).
+      test: ["CMD", "python3", "-c", "import os, urllib.request as u; from emulator.api.slurmrestd.auth import encode_jwt_hs256 as t; u.urlopen(u.Request('http://localhost:6820/slurm/v0.0.45/ping/', headers={'X-SLURM-USER-TOKEN': t('root', key=os.environ['SLURM_EMULATOR_JWT_KEY'])}), timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.7.5
+    env_file: ../firecrest/ui/keycloak/keycloak.env
+    networks: [edge]
+    environment:
+      KC_HOSTNAME: "http://localhost:${KC_PORT:-8080}/auth"
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    command: start-dev --http-relative-path /auth --import-realm --health-enabled=true
+    volumes:
+      - ../firecrest/ui/keycloak/realm-kcrealm.json:/opt/keycloak/data/import/config.json:ro
+    ports:
+      - "127.0.0.1:${KC_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000; echo -e 'GET /auth/health/ready HTTP/1.1\r\nHost: localhost:9000\r\nConnection: close\r\n\r\n' >&3; cat <&3 | grep -q '\"status\": \"UP\"' && exit 0 || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  # One-shot: alice and bob, the confidential client Waldur signs users in
+  # with (allowed to exchange tokens), and the "slurmrestd" audience: a client
+  # and an optional client scope whose mapper puts aud=slurmrestd in the
+  # exchanged token. A sign-in token (aud=account) is refused by the gateway.
+  keycloak-setup:
+    image: quay.io/keycloak/keycloak:26.7.5
+    restart: "no"
+    networks: [edge]
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    environment:
+      WALDUR_CLIENT_SECRET: "${WALDUR_CLIENT_SECRET:-waldur-poc-secret}"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        kc=/opt/keycloak/bin/kcadm.sh
+        $$kc config credentials --server http://keycloak:8080/auth/ --realm master --user admin --password admin2
+        for u in alice bob mallory; do
+          $$kc create users -r kcrealm -s username=$$u -s enabled=true -s email=$$u@example.org \
+            -s firstName=$$u -s lastName=Researcher -s emailVerified=true || echo "user $$u exists"
+          $$kc set-password -r kcrealm --username $$u -p password
+        done
+        $$kc create clients -r kcrealm -s clientId=waldur -s enabled=true -s publicClient=false \
+          -s secret=$$WALDUR_CLIENT_SECRET -s standardFlowEnabled=true -s directAccessGrantsEnabled=true \
+          -s 'redirectUris=["*"]' -s 'webOrigins=["*"]' || echo "client waldur exists"
+        id=$$($$kc get clients -r kcrealm -q clientId=waldur --fields id --format csv --noquotes)
+        $$kc update clients/$$id -r kcrealm -s 'attributes."standard.token.exchange.enabled"=true'
+        aud=slurmrestd
+        $$kc create clients -r kcrealm -s clientId=$$aud -s enabled=true -s publicClient=false \
+          -s standardFlowEnabled=false -s directAccessGrantsEnabled=false || echo "client $$aud exists"
+        sid=
+        for row in $$($$kc get client-scopes -r kcrealm --fields id,name --format csv --noquotes); do
+          if [ "$${row#*,}" = "$$aud" ]; then sid="$${row%%,*}"; fi
+        done
+        if [ -z "$$sid" ]; then
+          sid=$$($$kc create client-scopes -r kcrealm -i -s name=$$aud -s protocol=openid-connect \
+            -s 'attributes."include.in.token.scope"=false')
+          $$kc create client-scopes/$$sid/protocol-mappers/models -r kcrealm \
+            -s name=$$aud-audience -s protocol=openid-connect -s protocolMapper=oidc-audience-mapper \
+            -s "config.\"included.client.audience\"=$$aud" \
+            -s 'config."access.token.claim"=true' -s 'config."id.token.claim"=false'
+        fi
+        $$kc update clients/$$id/optional-client-scopes/$$sid -r kcrealm
+
+  gateway:
+    build: ./gateway
+    image: slurmrestd-gateway:poc
+    networks: [site, edge]
+    environment:
+      UPSTREAM: "http://slurm:6820"
+      JWKS_URL: "http://keycloak:8080/auth/realms/kcrealm/protocol/openid-connect/certs"
+      # The issuer the users' tokens carry: Keycloak's public URL.
+      ISSUER: "http://localhost:${KC_PORT:-8080}/auth/realms/kcrealm"
+      AUDIENCE: "slurmrestd"
+      USER_CLAIM: "preferred_username"
+      API_VERSION: "v0.0.45"
+      RATE_PER_MINUTE: "${GATEWAY_RATE_PER_MINUTE:-120}"
+    depends_on:
+      slurm:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8443}:8443"
