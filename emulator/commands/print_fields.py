@@ -148,7 +148,7 @@ def render_row(cells: list[str], fields: list[FieldSpec], mode: OutputMode) -> s
     if mode.parsable is not None:
         line = mode.delimiter.join(cells)
         return line + mode.delimiter if mode.parsable == "p" else line
-    return "".join(_pad(_clip(cell, f), f) for cell, f in zip(cells, fields))
+    return "".join(_pad(_clip(cell, f), f) for cell, f in zip(cells, fields, strict=False))
 
 
 def _clip(value: str, f: FieldSpec) -> str:

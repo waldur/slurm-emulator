@@ -20,7 +20,8 @@ Success is silent; ``-v`` adds the ``Terminating job N`` /
 from __future__ import annotations
 
 import sys
-from typing import Callable, Optional
+from collections.abc import Callable
+from typing import Optional
 
 from emulator.core import nss
 from emulator.core.cluster_model import expand_hostlist

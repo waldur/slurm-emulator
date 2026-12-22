@@ -2,9 +2,10 @@
 
 import json
 import os
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 from dateutil.relativedelta import relativedelta
 

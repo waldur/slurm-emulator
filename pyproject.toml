@@ -12,7 +12,6 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -25,7 +24,7 @@ authors = [
 ]
 license = "MIT"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "python-dateutil>=2.8.0",
     "pyyaml>=6.0",
@@ -98,7 +97,7 @@ scan_paths = ["emulator", "tests", "scripts", "docs", "README.md", "CLAUDE.md", 
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py310"
 lint.extend-select = ["UP"]
 lint.select = ["ALL"]
 lint.ignore = [
@@ -132,6 +131,8 @@ lint.ignore = [
   "B012",
   "TRY300",
   "FA102",
+  "UP007",    # Optional[X] / Union[X, Y] are used throughout
+  "UP045",
   "T201",     # print statements (allow for CLI tool)
   "D101",     # missing docstring in public class
   "D102",     # missing docstring in public method
@@ -192,7 +193,7 @@ keep-runtime-typing = true
 addopts = "--cov=emulator/"
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.10"
 warn_return_any = false
 warn_unused_configs = true
 disallow_untyped_defs = false
