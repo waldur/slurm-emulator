@@ -112,9 +112,9 @@ def create_app() -> FastAPI:
     # Reads are included: listing or fetching jobs advances them and saves.
     # slurmdbd applies concurrent requests one by one; a site agent serving
     # several offerings sends them concurrently, one worker per offering.
-    # One lock per event loop, made inside it: on Python 3.9 an asyncio.Lock
-    # binds to the loop current when it is made, and a server runs one loop,
-    # but an app can be served from several (test clients each start one).
+    # One lock per event loop: an asyncio.Lock binds to the first loop it has
+    # to wait in, and a server runs one loop, but an app can be served from
+    # several (test clients each start one).
     request_locks: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
     @app.middleware("http")

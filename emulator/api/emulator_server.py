@@ -145,8 +145,8 @@ class EmulatorServer:
         # the CLI commands do. The file is shared with them, and every write
         # here saves the whole database back: from a snapshot taken at startup
         # that would drop whatever they wrote since. Requests run one at a time
-        # from the reload through their save; one lock per event loop, made in
-        # it (an asyncio.Lock binds to the loop current when made on Python 3.9).
+        # from the reload through their save; one lock per event loop, as an
+        # asyncio.Lock binds to the first loop it has to wait in.
         request_locks: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
         @self.app.middleware("http")

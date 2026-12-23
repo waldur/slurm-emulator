@@ -36,10 +36,6 @@ Run linters:
         coverage_format: cobertura
         path: coverage.xml
 
-Run tests v3.9:
-  extends: .test-base
-  image: registry.hpc.ut.ee/mirror/library/python:3.9-bullseye
-
 Run tests v3.10:
   extends: .test-base
   image: registry.hpc.ut.ee/mirror/library/python:3.10-bullseye

@@ -1,8 +1,9 @@
 """SLURM configuration parser and behavior adapter."""
 
 import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 
 class SlurmConfigParser:

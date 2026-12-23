@@ -723,7 +723,7 @@ def job_node_shares(job: Job) -> list[tuple[str, int, int]]:
     if not nodes:
         return []
     shares = _split(job.alloc_cpus or len(nodes) * NODE_CPUS, len(nodes))
-    return [(n, c, job_mem_per_node(job, c)) for n, c in zip(nodes, shares)]
+    return [(n, c, job_mem_per_node(job, c)) for n, c in zip(nodes, shares, strict=False)]
 
 
 def job_tres_counts(job: Job, allocated: bool) -> dict[str, int]:
@@ -954,7 +954,7 @@ def allocate(job: Job, nodes: list[str], usage: Optional[dict[str, NodeUse]] = N
     job.node_count = len(nodes)
     job.alloc_cpus = sum(alloc_cpus_per_node(job, node) for node in nodes)
     job.gpu_indices = {}
-    for node, count in zip(nodes, gpus_wanted(job, len(nodes))):
+    for node, count in zip(nodes, gpus_wanted(job, len(nodes)), strict=False):
         if job.exclusive:
             count = node_gpus(node)  # whole nodes, every GPU on them
         if not count:
