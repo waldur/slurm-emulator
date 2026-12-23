@@ -307,7 +307,7 @@ def job_node_use(run: JobRun, node: str, at: datetime, gpu_indices: list[int]) -
         util, gpu_mem_frac = cluster_model.synthetic_gpu_use(run.job_id)
         offsets = [0.12 * (_u(run.job_id, node, i, "card") - 0.5) for i in gpu_indices]
         mean_offset = sum(offsets) / len(offsets)
-        for index, offset in zip(gpu_indices, offsets):
+        for index, offset in zip(gpu_indices, offsets, strict=False):
             noise = 0.10 * _wobble(at, run.job_id, node, index, "gpu")
             # a few points of absolute jitter, so a mostly idle card still wobbles
             jitter = 3.0 * ramp * _wobble(at, run.job_id, node, index, "gpu-abs")

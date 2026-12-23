@@ -168,7 +168,7 @@ is anchored to SchedMD's source. Full guide: `docs/slurm-parity.md`.
 5. GitLab CI/CD handles testing, building, and PyPI publishing
 
 **Automated CI/CD (GitLab CI/CD):**
-- **Testing**: Runs automatically on every push/MR (Python 3.9–3.13)
+- **Testing**: Runs automatically on every push/MR (Python 3.10–3.13)
 - **Publishing**: Triggered by pushing version tags matching `X.Y.Z` pattern
 - **PyPI Release**: Automatically builds with `uv build` and publishes with `uv publish` when version tag is pushed
 - **Docker Image**: Publishes `opennode/slurm-emulator:latest` to Docker Hub on every commit to `main`,
