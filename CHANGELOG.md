@@ -4,6 +4,14 @@ All notable changes to slurm-emulator will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.9.14] - 2026-12-23
+
+### Added
+- Add fault injection for tests: `/api/faults` makes `sacctmgr`, `sacct`, `scontrol` and the matching slurmrestd endpoints fail, hang, run late or answer with nothing, optionally for one verb or a number of calls
+
+### Changed
+- Require Python 3.10 or later
+
 ## [0.9.13] - 2026-12-11
 
 ### Fixed
