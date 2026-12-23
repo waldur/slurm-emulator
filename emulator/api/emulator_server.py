@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from emulator import __version__
 from emulator.api.slurmrestd.auth import DEFAULT_JWT_KEY, encode_jwt_hs256
+from emulator.core import faults
 from emulator.core.database import SlurmDatabase
 from emulator.core.time_engine import TimeEngine
 from emulator.core.usage_simulator import UsageSimulator
@@ -478,6 +479,27 @@ class EmulatorServer:
                 self.database.get_account(request.name).allocation = request.allocation
             self.database.save_state()
             return {"status": "success", "account": request.name}
+
+        @self.app.get("/api/faults")
+        async def list_faults() -> list[faults.Fault]:
+            """The faults still to hit a command; empty when none is left."""
+            return faults.list_faults()
+
+        @self.app.post("/api/faults")
+        async def set_fault(fault: faults.Fault) -> list[faults.Fault]:
+            """Set a fault, in place of any for the same command and verb."""
+            faults.set_fault(fault)
+            return faults.list_faults()
+
+        @self.app.delete("/api/faults")
+        async def clear_faults(
+            command: Optional[str] = None, verb: Optional[str] = None
+        ) -> list[faults.Fault]:
+            """Clear every fault, those of one command, or the one for its verb."""
+            if verb and not command:
+                raise HTTPException(status_code=400, detail="verb needs a command")
+            faults.clear_faults(command, verb)
+            return faults.list_faults()
 
     def _parse_billing_period(self, billing_period: str) -> str:
         """Parse billing period string to quarter format."""

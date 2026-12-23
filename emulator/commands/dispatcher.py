@@ -12,7 +12,7 @@ from emulator.commands.scancel import ScancelEmulator
 from emulator.commands.scontrol import ScontrolEmulator
 from emulator.commands.sreport import SreportEmulator
 from emulator.commands.sshare import SshareEmulator
-from emulator.core import nss
+from emulator.core import faults, nss
 from emulator.core.database import SlurmDatabase
 from emulator.core.time_engine import TimeEngine
 from emulator.slurm_version import current
@@ -223,6 +223,8 @@ def get_emulator():
 
 def sacctmgr_main():
     """Entry point for sacctmgr command."""
+    if faults.hit_command("sacctmgr", sys.argv[1:]):
+        return
     emulator = get_emulator()
     args = sys.argv[1:]
 
@@ -254,6 +256,8 @@ def sacctmgr_main():
 
 def sacct_main():
     """Entry point for sacct command."""
+    if faults.hit_command("sacct", sys.argv[1:]):
+        return
     emulator = get_emulator()
     args = sys.argv[1:]
 
@@ -364,6 +368,8 @@ def scancel_main():
 
 def scontrol_main():
     """Entry point for scontrol (reservations; see emulator/commands/scontrol.py)."""
+    if faults.hit_command("scontrol", sys.argv[1:]):
+        return
     emulator = get_emulator()
     try:
         output = emulator.execute_command("scontrol", sys.argv[1:])

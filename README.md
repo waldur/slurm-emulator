@@ -243,6 +243,7 @@ uv run uvicorn emulator.api.emulator_server:app --host 0.0.0.0 --port 8080
 - `POST /api/submit-report` - Submit usage reports
 - `GET /api/status` - Get emulator status
 - `POST /api/time/advance` - Advance emulator time
+- `GET`, `POST`, `DELETE /api/faults` - Make Slurm commands fail on purpose (see [Fault Injection](#fault-injection))
 
 ### Example API Usage
 
@@ -274,6 +275,52 @@ curl -X POST http://localhost:8080/api/submit-report \\
 # Advance time for testing
 curl -X POST "http://localhost:8080/api/time/advance?months=3"
 ```
+
+## Fault Injection
+
+A test can make `sacctmgr`, `sacct` and `scontrol` misbehave, to check what the
+program calling them does. Faults are set over the control API and hit the
+executables, the SSH plane and the matching slurmrestd endpoints alike. There are
+none by default.
+
+```bash
+# The next account creation takes 20 seconds, then succeeds
+curl -X POST http://localhost:8080/api/faults -H "Content-Type: application/json" \
+  -d '{"command": "sacctmgr", "verb": "add", "kind": "delay", "seconds": 20, "calls": 1}'
+
+# Every sacct call fails until cleared
+curl -X POST http://localhost:8080/api/faults -H "Content-Type: application/json" \
+  -d '{"command": "sacct", "kind": "fail", "message": "slurmdbd: Connection refused"}'
+
+curl http://localhost:8080/api/faults                                        # what is left
+curl -X DELETE "http://localhost:8080/api/faults?command=sacctmgr&verb=add"  # clear one
+curl -X DELETE http://localhost:8080/api/faults                              # clear all
+```
+
+| `kind` | Command line | slurmrestd |
+|---|---|---|
+| `fail` | `message` on stderr, exits with `exit_code` (1) | HTTP 500 with `message` in `errors` |
+| `hang` | Waits `seconds`, then as `fail` | Waits `seconds`, then as `fail` |
+| `delay` | Waits `seconds`, then runs | Waits `seconds`, then runs |
+| `empty` | Prints nothing, exits 0 | 200 with empty lists |
+
+- **`verb`** limits a fault to `add`, `modify`, `list` or `remove` for `sacctmgr`, or to
+  a `scontrol` command such as `show` or `update`. Without it every call is hit.
+  A fault for a verb wins over one for the whole command.
+- **`calls`** is how many calls are hit. The fault is taken off the list as soon as the
+  last one starts, so polling `GET /api/faults` shows when a delayed call is waiting.
+- **`empty`** and **`fail`** change nothing: an `add` under them adds nothing.
+- A delayed or hanging call blocks no other. If its caller goes away while it waits
+  (slurmrestd's client, or the SSH session), it is dropped and has no effect. An
+  executable run directly is a process of its own: it is gone only when killed.
+- Over slurmrestd, `GET` is `list`/`show` and `DELETE` is `remove`/`delete`.
+  `POST` to `accounts_association/` and `users_association/` is `add`; any other `POST`
+  adds or updates, so it matches both `add` and `modify`. `/slurmdb/.../jobs/` is `sacct`.
+- Pings are health checks: only a fault for the verb `ping` hits them, `scontrol`'s
+  for `/slurm/.../ping/` and `sacctmgr`'s for slurmdbd's `/slurmdb/.../ping/`.
+
+Faults are kept next to the state file (`<state file>_faults.json`, or
+`SLURM_EMULATOR_FAULTS_FILE`), and outlive a restart if it does.
 
 ## SLURM REST API Emulation (slurmrestd)
 
