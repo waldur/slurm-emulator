@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TextIO
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -215,14 +215,18 @@ def _cli_verbs(command: str, args: list[str]) -> tuple[str, ...]:
 
 
 def hit_command(
-    command: str, args: list[str], caller_left: Optional[Callable[[], bool]] = None
+    command: str,
+    args: list[str],
+    caller_left: Optional[Callable[[], bool]] = None,
+    stderr: Optional[TextIO] = None,
 ) -> bool:
     """Apply the fault for a command line; call before loading any state.
 
     Returns whether the command must do nothing and succeed. Waits out a delay,
     and exits for a failure and at the end of a hang. ``caller_left`` tells,
     where it can be known, whether whoever ran the command is gone: then it is
-    dropped as soon as they are, as a killed command would be.
+    dropped as soon as they are, as a killed command would be. ``stderr`` is
+    where a failure's message goes, the process's own by default.
     """
     if command not in VERBS:
         return False
@@ -232,7 +236,7 @@ def hit_command(
     if fault.seconds is not None and _caller_left_during(fault.seconds, caller_left):
         raise SystemExit(255)
     if fault.kind in (FAIL, HANG):
-        print(f"{command}: error: {fault.message}", file=sys.stderr)
+        print(f"{command}: error: {fault.message}", file=stderr or sys.stderr)
         raise SystemExit(fault.exit_code)
     return fault.kind == EMPTY
 

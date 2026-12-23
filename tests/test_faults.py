@@ -176,6 +176,21 @@ def test_ssh_command_whose_session_closed_while_it_waited_has_no_effect(control)
     assert "gone" not in server._run_slurm("root", ["sacctmgr", "-nP", "list", "account"])[0]
 
 
+def test_ssh_commands_waiting_at_once_each_get_their_own_message(control):
+    server = pytest.importorskip("emulator.api.ssh.server")
+    _set(control, command="sacctmgr", kind="hang", seconds=0.6, calls=1, message="first")
+    _set(control, command="sacct", kind="hang", seconds=1.2, message="second")
+    stderr = sys.stderr
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        first = pool.submit(server._run_slurm, "root", ["sacctmgr", "list", "account"])
+        while any(fault.command == "sacctmgr" for fault in faults.list_faults()):
+            time.sleep(0.01)
+        second = pool.submit(server._run_slurm, "root", ["sacct"])
+        assert first.result() == ("", "sacctmgr: error: first\n", 1)
+        assert second.result() == ("", "sacct: error: second\n", 1)
+    assert sys.stderr is stderr
+
+
 class TestFaultFile:
     """Commands only read it: a job's own user cannot write it."""
 

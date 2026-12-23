@@ -205,9 +205,11 @@ def _run_slurm(
     args = argv[1:]
     err = io.StringIO()
     try:
+        # Outside the redirect, which is process-wide: another command starting
+        # or ending during a fault's wait would swap the two's stderr.
+        if faults.hit_command(name, args, caller_left, err):
+            return "", "", 0
         with contextlib.redirect_stderr(err):
-            if faults.hit_command(name, args, caller_left):
-                return "", "", 0
             emu = _new_emulator()
             emu.caller = user
             if name in {"sacct", "sacctmgr", "sshare", "sreport", "sinfo", "scancel", "id"}:
